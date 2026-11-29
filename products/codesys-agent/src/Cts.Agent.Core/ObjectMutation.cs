@@ -9,7 +9,8 @@
 // must not be empty.  `kind` is mapped to the type GUIDs of the IDE factory's
 // object by ObjectKinds; `type_guid` names the exact one among them.  `declaration` and `implementation` are optional -- absent
 // leaves the kind's own default text in place, an empty string clears it.
-// `accessors` is a PROPERTY's {"Get": "<body>", "Set": "<body>"} map.
+// `accessors` is a PROPERTY's {"Get": "<body>", "Set": "<body>"} map; kind
+// "accessor" makes one of them below a property that lacks it, named Get or Set.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -49,12 +50,14 @@ namespace Cts.Agent
             if (Array.IndexOf(Creatable, name) < 0)
                 throw new ProtocolException(ErrorCodes.BadParams,
                     "cannot create kind '" + kind + "'; supported kinds: " + string.Join(", ", Creatable));
+            // An accessor is a plain property's, or an abstract or interface property's.
+            if (name == "accessor") return TypeKinds.All.Guids("property_accessor").Concat(TypeKinds.All.Guids("abstract_accessor")).ToList();
             return TypeKinds.All.Guids(name == "interface" ? "itf" : name);
         }
 
-        static readonly string[] Creatable = { "gvl", "persistent_gvl", "task_local_gvl", "pou", "method", "action", "property", "dut", "interface", "folder" };
+        static readonly string[] Creatable = { "gvl", "persistent_gvl", "task_local_gvl", "pou", "method", "action", "property", "accessor", "dut", "interface", "folder" };
 
-        // A POU, METHOD and ACTION have an implementation part next to their
+        // A POU, METHOD, ACTION and accessor have an implementation part next to their
         // declaration; a GVL's and a DUT's text is one declaration block, and a
         // PROPERTY carries its body in its Get/Set accessors, so an implementation
         // for one of those is a caller mistake and is refused before the IDE is
@@ -65,7 +68,8 @@ namespace Cts.Agent
             {
                 case "pou":
                 case "method":
-                case "action": return true;
+                case "action":
+                case "accessor": return true;
                 default: return false;
             }
         }
@@ -114,6 +118,8 @@ namespace Cts.Agent
             var name = req.String("name");
             if (name.Length == 0)
                 throw new ProtocolException(ErrorCodes.BadParams, "parameter 'name' must not be empty");
+            if (kind.ToLowerInvariant() == "accessor" && name != "Get" && name != "Set")
+                throw new ProtocolException(ErrorCodes.BadParams, "an accessor is named Get or Set, not '" + name + "'");
             object raw;
             var hasDeclaration = req.Params.TryGetValue("declaration", out raw) && raw != null;
             var hasImplementation = req.Params.TryGetValue("implementation", out raw) && raw != null;

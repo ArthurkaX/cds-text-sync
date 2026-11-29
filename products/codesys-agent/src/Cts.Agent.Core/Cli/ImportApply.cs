@@ -187,7 +187,7 @@ namespace Cts.Cli
                 Apply(_call, _work.Deleted, _work.ForcedDeletes, _work.Renames, _work.Writes);
                 foreach (var item in _work.ForcedCreateItems.OrderBy(item => item.Path.Length))
                 {
-                    _work.Writes.Add(new TextWrite { Guid = Convert.ToString(Create(item, "restore")["guid"]), Item = item });
+                    CreateWithText(item, "restore");
                     _work.ForcedCreated.Add(item.Path.Last());
                 }
                 foreach (var item in _work.AddedItems.Select(pair => pair.Item))
@@ -199,17 +199,7 @@ namespace Cts.Cli
                         _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", "" }, { "name", item.Path.Last() }, { "path", item.File }, { "error", "its container " + parent + " was not created" } });
                         continue;
                     }
-                    var reply = Create(item, "new object");
-                    _work.Writes.Add(new TextWrite { Guid = Convert.ToString(reply["guid"]), Item = item });
-                    if (reply.TryGetValue("accessors", out var rawAccessors) && Items(rawAccessors) is var accessors && accessors.Any())
-                        foreach (var accessor in accessors)
-                        {
-                            _work.CreatedAccessorNames.Add(Convert.ToString(accessor["name"]));
-                            var accessorView = _work.Parsed.Objects.FirstOrDefault(candidate => candidate.Path.Length == item.Path.Length + 1
-                                && candidate.Path.Take(item.Path.Length).SequenceEqual(item.Path, StringComparer.OrdinalIgnoreCase)
-                                && string.Equals(candidate.Path.Last(), Convert.ToString(accessor["name"]), StringComparison.OrdinalIgnoreCase));
-                            if (accessorView != null) _work.Writes.Add(new TextWrite { Guid = Convert.ToString(accessor["guid"]), Item = accessorView });
-                        }
+                    CreateWithText(item, "new object");
                 }
                 foreach (var pair in _work.Writes) WriteText(_call, pair.Guid, pair.Item);
                 // The pragma's settings the IDE does not have yet, a removed one
@@ -287,6 +277,23 @@ namespace Cts.Cli
                 var reply = _call.Call("objects.create", parameters);
                 _work.Created[key] = Convert.ToString(reply["guid"]);
                 return reply;
+            }
+
+            // Creates *item* and queues its text, and a property's accessors,
+            // which its factory makes, with theirs.
+            void CreateWithText(StViewObject item, string what)
+            {
+                var reply = Create(item, what);
+                _work.Writes.Add(new TextWrite { Guid = Convert.ToString(reply["guid"]), Item = item });
+                if (reply.TryGetValue("accessors", out var rawAccessors) && Items(rawAccessors) is var accessors && accessors.Any())
+                    foreach (var accessor in accessors)
+                    {
+                        _work.CreatedAccessorNames.Add(Convert.ToString(accessor["name"]));
+                        var accessorView = _work.Parsed.Objects.FirstOrDefault(candidate => candidate.Path.Length == item.Path.Length + 1
+                            && candidate.Path.Take(item.Path.Length).SequenceEqual(item.Path, StringComparer.OrdinalIgnoreCase)
+                            && string.Equals(candidate.Path.Last(), Convert.ToString(accessor["name"]), StringComparison.OrdinalIgnoreCase));
+                        if (accessorView != null) _work.Writes.Add(new TextWrite { Guid = Convert.ToString(accessor["guid"]), Item = accessorView });
+                    }
             }
 
             // The native objects below the places: imports, replaces.
@@ -527,7 +534,7 @@ namespace Cts.Cli
                     var full = Path.Combine(_work.View, path.Replace('/', Path.DirectorySeparatorChar));
                     var members = _work.IdeNewTextObjects.Where(item => item.File.Equals(path, StringComparison.OrdinalIgnoreCase)
                         && IsStMember(item.Kind)
-                        && (!(item.Kind == "GET" || item.Kind == "SET") || !_work.IdeNewTextObjects.Any(parent => parent.Kind == "PROPERTY"
+                        && (!item.IsAccessor || !_work.IdeNewTextObjects.Any(parent => parent.Kind == "PROPERTY"
                             && parent.Path.Length + 1 == item.Path.Length && item.Path.Take(parent.Path.Length).SequenceEqual(parent.Path, StringComparer.OrdinalIgnoreCase))))
                         .OrderBy(item => item.DeclarationLine).ToList();
                     if (File.Exists(full) && members.Count > 0)

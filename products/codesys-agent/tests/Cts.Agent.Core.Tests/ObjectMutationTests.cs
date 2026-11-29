@@ -263,6 +263,20 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void AnAccessorIsNamedGetOrSetAndTakesAnImplementation()
+        {
+            var spec = ObjectCreate.From(Req(
+                "{\"method\":\"objects.create\",\"params\":{\"parent_guid\":\"" + Parent
+                + "\",\"kind\":\"accessor\",\"name\":\"Set\",\"declaration\":\"VAR\\nEND_VAR\",\"implementation\":\"x := P;\"}}"));
+            Assert.Equal("accessor", spec.Kind);
+            Assert.Equal(new[] { Guid.Parse("792f2eb6-721e-4e64-ba20-bc98351056db"), Guid.Parse("28747452-a93d-4b34-8d05-d2c6018edd7d") }, spec.TypeGuids);
+            Assert.Equal("x := P;", spec.Implementation);
+            var ex = FailCreate("{\"parent_guid\":\"" + Parent + "\",\"kind\":\"accessor\",\"name\":\"get\"}");
+            Assert.Equal("bad_params", ex.Code);
+            Assert.Contains("Get or Set", ex.Message);
+        }
+
+        [Fact]
         public void AnAccessorOnANonPropertyIsRefusedBeforeTheIde()
         {
             var ex = FailCreate("{\"parent_guid\":\"" + Parent

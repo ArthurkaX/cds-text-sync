@@ -258,9 +258,11 @@ namespace Cts.Cli
                     if (!record.HasGuid && record.ObjectPath != null && _work.IdeByPath.TryGetValue(record.ObjectPath, out var deletedGuid)) { record.Guid = deletedGuid; record.HasGuid = true; }
                 foreach (var record in _work.Deleted.Concat(_work.DeletedMembers))
                     if (string.IsNullOrEmpty(record.Guid)) return Refused(_call, _work.Data, "cannot identify IDE object to delete: " + record.Name);
-                _work.AddedItems = _work.StRecords.Where(record => record.Category == "added")
-                    .Select(record => new AddedText { Record = record, Item = FindViewObject(_work.Parsed, record) })
-                    .Where(pair => pair.Item == null || pair.Item.Kind != "GET" && pair.Item.Kind != "SET")
+                // The accessors of a new property come with it; one added to a property the IDE has is made on its own.
+                var added = _work.StRecords.Where(record => record.Category == "added")
+                    .Select(record => new AddedText { Record = record, Item = FindViewObject(_work.Parsed, record) }).ToList();
+                _work.AddedItems = added.Where(pair => pair.Item == null || !pair.Item.IsAccessor
+                        || !added.Any(owner => owner.Item != null && owner.Item.Key.Equals(ParentKey(pair.Item.Key), StringComparison.OrdinalIgnoreCase)))
                     .OrderBy(pair => pair.Item?.Path.Length ?? int.MaxValue).ToList();
                 if (_work.AddedItems.Any(pair => pair.Item == null)) return Refused(_call, _work.Data, "cannot parse a new .st object");
                 _work.Created = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -431,6 +433,8 @@ namespace Cts.Cli
                     if (diskVersion == null) { _work.ForcedDeletes.Add(guid); _work.ForcedDeletedNames.Add(record.Name); }
                     else { _work.Writes.Add(new TextWrite { Guid = guid, Item = diskVersion }); _work.Updated.Add(record.Name); }
                 }
+                // A recreated property makes its accessors itself.
+                _work.ForcedCreateItems.RemoveAll(item => item.IsAccessor && _work.ForcedCreateItems.Any(owner => owner.Key.Equals(ParentKey(item.Key), StringComparison.OrdinalIgnoreCase)));
                 foreach (var item in _work.ForcedCreateItems)
                 {
                     if (CreateKind(item.Kind) == null) return Refused(_call, _work.Data, "cannot recreate object kind " + item.Kind + " for " + item.Key);
@@ -457,7 +461,7 @@ namespace Cts.Cli
                     let oldObject = At(_work.IdeObjects, old.ObjectPath)
                     where oldObject != null
                     from pair in _work.AddedItems
-                    where !addedKeys.Contains(ParentKey(pair.Item.Key))
+                    where !addedKeys.Contains(ParentKey(pair.Item.Key)) && !pair.Item.IsAccessor
                         && string.Equals(oldObject.Kind, pair.Item.Kind, StringComparison.OrdinalIgnoreCase)
                         && !string.Equals(old.ObjectPath, pair.Item.Key, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(ApplicationOf(old.ObjectPath), ApplicationOf(pair.Item.Key), StringComparison.OrdinalIgnoreCase)

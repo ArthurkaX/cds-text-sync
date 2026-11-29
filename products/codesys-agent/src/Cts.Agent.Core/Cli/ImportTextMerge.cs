@@ -87,7 +87,7 @@ namespace Cts.Cli
             var source = StText.Lf(new UTF8Encoding(false, true).GetString(exported).TrimStart('\uFEFF'));
             var lines = source.Split('\n');
             var code = StText.Blank(source).Split('\n');
-            var accessor = item.Kind == "GET" || item.Kind == "SET";
+            var accessor = item.IsAccessor;
             int start, end;
             if (accessor)
             {

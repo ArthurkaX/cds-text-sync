@@ -2930,13 +2930,7 @@ namespace Cts.Agent.Tests
             var view = ViewFolder.Of(_root);
             var file = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application", "FB_Valve.st");
             var exported = File.ReadAllText(file);
-            var snapshot = XDocument.Load(Path.Combine(Fixture, "snapshot.xml"));
-            snapshot.Descendants().First(element => (string)element.Attribute("Name") == "MetaObject"
-                && element.Elements().Any(child => (string)child.Attribute("Name") == "Name" && child.Value == accessor)
-                && element.Elements().Any(child => (string)child.Attribute("Name") == "ParentGuid" && child.Value == "86ef565f-8a12-49c4-af5a-19efc90edbeb"))
-                .Parent.Remove();
-            var before = Path.Combine(_root, "without-accessor.xml");
-            snapshot.Save(before);
+            var before = SnapshotWithout(accessor, "86ef565f-8a12-49c4-af5a-19efc90edbeb");
             File.Delete(StampPath());
             Export((method, args) => { File.Copy(before, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
             Assert.DoesNotContain(accessor.ToUpperInvariant() + "\n", File.ReadAllText(file));
@@ -3520,6 +3514,111 @@ namespace Cts.Agent.Tests
             Assert.Contains("Get", createdNames);
             Assert.Contains("Set", createdNames);
             Assert.Equal(4, current.Count);
+        }
+
+        // A GET or SET the file adds to a property the IDE has is made below
+        // it; the import once listed it as added and left it out.
+        [Theory]
+        [InlineData("Get")]
+        [InlineData("Set")]
+        public void ImportCreatesAnAccessorTheFileAddsToAProperty(string accessor)
+        {
+            var view = ViewFolder.Of(_root);
+            var file = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application", "FB_Valve.st");
+            var full = File.ReadAllText(file);
+            var before = SnapshotWithout(accessor, "86ef565f-8a12-49c4-af5a-19efc90edbeb");
+            File.Delete(StampPath());
+            Export((method, args) => { File.Copy(before, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
+            File.WriteAllText(file, full);
+            var creates = new List<IDictionary<string, object>>();
+            var current = new Dictionary<string, IDictionary<string, object>>();
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree("PLC_Stabur/Plc Logic/Application/FB_Valve/P_Open".Split('/'));
+                if (method == "objects.create") { creates.Add(new Dictionary<string, object>(args)); return new Dictionary<string, object> { { "guid", "accessor-guid" } }; }
+                if (method == "objects.settext") { current[Convert.ToString(args["guid"])] = new Dictionary<string, object>(args); return new Dictionary<string, object>(); }
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", current.Select(pair => { var row = new Dictionary<string, object>(pair.Value); row["guid"] = pair.Key; return (IDictionary<string, object>)row; }).ToList() } };
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            var create = creates.Single();
+            Assert.Equal("accessor", create["kind"]);
+            Assert.Equal(accessor, create["name"]);
+            Assert.Equal("11111111-1111-1111-1111-111111111111", create["parent_guid"]);
+            Assert.Contains("accessor-guid", current.Keys);
+            Assert.Contains(accessor, ((IEnumerable<object>)result["created_text_objects"]).Cast<string>());
+        }
+
+        // An accessor made on its own comes with a VAR block: the file's empty
+        // declaration replaces it.
+        [Fact]
+        public void ImportWritesTheEmptyDeclarationOfAnAddedAccessor()
+        {
+            var view = ViewFolder.Of(_root);
+            var file = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application", "FB_Valve.st");
+            var before = SnapshotWithout("Set", "86ef565f-8a12-49c4-af5a-19efc90edbeb");
+            File.Delete(StampPath());
+            Export((method, args) => { File.Copy(before, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
+            File.WriteAllText(file, File.ReadAllText(file).Replace("END_GET\n", "END_GET\nSET\n// --- implementation ---\nxOpen := P_Open;\nEND_SET\n"));
+            var writes = new List<IDictionary<string, object>>();
+            ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree("PLC_Stabur/Plc Logic/Application/FB_Valve/P_Open".Split('/'));
+                if (method == "objects.create") return new Dictionary<string, object> { { "guid", "accessor-guid" } };
+                if (method == "objects.settext") { writes.Add(new Dictionary<string, object>(args)); return new Dictionary<string, object>(); }
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", writes.Select(row => (object)row).ToList() } };
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            var write = writes.Single(row => Equals(row["guid"], "accessor-guid"));
+            Assert.Equal("", write["declaration"]);
+            Assert.Equal("xOpen := P_Open;", write["implementation"]);
+        }
+
+        // import --force gives back a property the IDE lost: the property is
+        // made with its accessors, which are not made a second time.
+        [Fact]
+        public void ImportForceRecreatesAPropertyTheIdeDeletedWithItsAccessors()
+        {
+            var snapshot = XDocument.Load(Path.Combine(Fixture, "snapshot.xml"));
+            foreach (var guid in new[] { "86ef565f-8a12-49c4-af5a-19efc90edbeb" })
+                snapshot.Descendants().Where(element => (string)element.Attribute("Name") == "MetaObject"
+                    && element.Elements().Any(child => (string)child.Attribute("Name") == "Guid" && child.Value == guid
+                        || (string)child.Attribute("Name") == "ParentGuid" && child.Value == guid))
+                    .Select(element => element.Parent).ToList().ForEach(entry => entry.Remove());
+            var without = Path.Combine(_root, "without-property.xml");
+            snapshot.Save(without);
+            var creates = new List<IDictionary<string, object>>();
+            var current = new Dictionary<string, IDictionary<string, object>>();
+            var result = ImportCommand.Execute(ImportCall(new[] { "--force" }, (method, args) =>
+            {
+                if (method == "project.export") { File.Copy(without, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); }
+                if (method == "project.tree") return Tree("PLC_Stabur/Plc Logic/Application/FB_Valve".Split('/'));
+                if (method == "objects.create")
+                {
+                    creates.Add(new Dictionary<string, object>(args));
+                    return new Dictionary<string, object> { { "guid", "property-guid" }, { "accessors", new List<object>
+                        { new Dictionary<string, object> { { "name", "Get" }, { "guid", "get-guid" } }, new Dictionary<string, object> { { "name", "Set" }, { "guid", "set-guid" } } } } };
+                }
+                if (method == "objects.settext") { current[Convert.ToString(args["guid"])] = new Dictionary<string, object>(args); return new Dictionary<string, object>(); }
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", current.Select(pair => { var row = new Dictionary<string, object>(pair.Value); row["guid"] = pair.Key; return (IDictionary<string, object>)row; }).ToList() } };
+                if (method == "objects.export") return new Dictionary<string, object> { { "objects", new List<object>() } };
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }, ideStamp: "session:changed"));
+            var create = creates.Single();
+            Assert.Equal("property", create["kind"]);
+            Assert.Equal(new[] { "Get", "Set" }, ((IDictionary<string, string>)create["accessors"]).Keys.OrderBy(key => key));
+            Assert.Equal(new[] { "get-guid", "property-guid", "set-guid" }, current.Keys.OrderBy(key => key));
+        }
+
+        string SnapshotWithout(string name, string parentGuid)
+        {
+            var snapshot = XDocument.Load(Path.Combine(Fixture, "snapshot.xml"));
+            snapshot.Descendants().First(element => (string)element.Attribute("Name") == "MetaObject"
+                && element.Elements().Any(child => (string)child.Attribute("Name") == "Name" && child.Value == name)
+                && element.Elements().Any(child => (string)child.Attribute("Name") == "ParentGuid" && child.Value == parentGuid))
+                .Parent.Remove();
+            var path = Path.Combine(_root, "without-" + name + ".xml");
+            snapshot.Save(path);
+            return path;
         }
 
         [Fact]

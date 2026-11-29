@@ -23,7 +23,7 @@ text form). Status columns: `ok` proven live, `?` not checked yet, `no` fails.
 | VisualObject | `f18bec89-9fef-401d-9953-2f11739a6808` | 55 | embedded | xml | ok | ok (reorders; agent objects.replace) | ? |
 | AlarmGroupObject | `21f4ed1d-ec95-4666-820e-4abf64d93d6b` | 46 | - | xml | ok | ? | ok (2 nodes) |
 | GVLObject | `ffbfa93a-b94d-45fc-a329-229860183b1d` | 45 | yes | st | ok | ok (text) | ok |
-| PropertyAccessorObject | `792f2eb6-721e-4e64-ba20-bc98351056db` | 34 | yes | st | ok | ok (text) | ok (with property) |
+| PropertyAccessorObject | `792f2eb6-721e-4e64-ba20-bc98351056db` | 34 | yes | st | ok | ok (text) | ok (with property, or alone) |
 | PropertyObject | `5a3b8626-d3e9-4f37-98b5-66420063d91e` | 17 | yes | st | ok | ok (text) | ok |
 | SlotDeviceObject | `085766fd-043e-4545-8e8d-d651d56d5d3b` | 12 | - | xml | ok | ok | ? |
 | ExternalFileObject | `a56744ff-693f-4597-95f9-0e1c529fffc2` | 8 | - | xml | ok | ? | ? |
@@ -51,7 +51,7 @@ text form). Status columns: `ok` proven live, `?` not checked yet, `no` fails.
 | InterfaceObject | `6654496c-404d-479a-aad2-8551054e5f1e` | 0 | yes | st | ok | ok (text) | ok |
 | InterfaceMethodObject | `f89f7675-27f1-46b3-8abb-b7da8e774ffd` | 0 | yes | st | ok | ? | ok |
 | AbstractPOUMethodObject | `62ebfd1c-d342-43e5-8efb-f22b6d8e4a04` | 0 | yes | st | ok | ok (declaration) | no (a POU method with ABSTRACT) |
-| Accessor of an abstract or interface property | `28747452-a93d-4b34-8d05-d2c6018edd7d` | 0 | yes | st | ok | ok (declaration) | ok (with property) |
+| Accessor of an abstract or interface property | `28747452-a93d-4b34-8d05-d2c6018edd7d` | 0 | yes | st | ok | ok (declaration) | ok (with property, or alone) |
 | POUObjectCheckFunction | `c3fc9989-e24b-4002-a2c7-827a0a2595f4` | 0 | yes | st | ? | ? | ? |
 | NVLObject | `722bc402-e00b-490a-8138-0a7d01b3426e` | 0 | yes | st | ? | ? | no (wizard) |
 | VarPersistentObject | `261bd6e6-249c-4232-bb6f-84c2fbeef430` | 0 | yes | st | ? | ? | ok |
@@ -225,6 +225,11 @@ kind on disk needs only its text, its path and the BuildProperty pragmas.
 - Members: method (POUMethodObjectFactory, under FB or PROGRAM), action
   (ActionObjectFactory, under PROGRAM), property (PropertyObjectFactory, under
   FB; Get/Set accessors are created by `ObjectCreated` from the arguments).
+  One accessor alone, below a property that lacks it: GetAccessorFactory or
+  SetAccessorFactory (`IsGet` tells them apart; an Interface... and an
+  AbstractFunctionblockProperty... pair each for the other properties, of type
+  `28747452`), `Create()`, `AddObject` named Get or Set. Its declaration starts
+  as `VAR END_VAR`, where the property's own `ObjectCreated` leaves it empty.
 
 ### DUTObject, GVLObject
 - Text: `Interface.TextDocument` only. Non-text: BuildProperty (1 DUT on the

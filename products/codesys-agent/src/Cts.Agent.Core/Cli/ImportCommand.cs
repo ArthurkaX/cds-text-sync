@@ -470,8 +470,10 @@ namespace Cts.Cli
         {
             var parameters = new Dictionary<string, object> { { "guid", guid } };
             // An action's declaration is its pragma line alone: it has no text to write.
+            // An accessor's empty one is written: a Get or Set made on its own
+            // comes with a VAR block the file does not have.
             var declaration = StripPragma(item.Declaration);
-            if (!string.IsNullOrEmpty(declaration)) parameters["declaration"] = declaration;
+            if (!string.IsNullOrEmpty(declaration) || item.IsAccessor) parameters["declaration"] = declaration ?? "";
             if (item.Implementation != null) parameters["implementation"] = item.Implementation;
             if (parameters.Count > 1) call.Call("objects.settext", parameters);
         }
@@ -505,6 +507,7 @@ namespace Cts.Cli
                 case "TYPE": return "dut";
                 case "METHOD": return "method";
                 case "PROPERTY": return "property";
+                case "GET": case "SET": return "accessor";
                 case "ACTION": return "action";
                 default: return null;
             }
@@ -514,7 +517,7 @@ namespace Cts.Cli
         {
             return parsed.Objects.Where(item => item.Path.Length == property.Path.Length + 1
                     && item.Path.Take(property.Path.Length).SequenceEqual(property.Path, StringComparer.OrdinalIgnoreCase)
-                    && (item.Kind == "GET" || item.Kind == "SET"))
+                    && item.IsAccessor)
                 .ToDictionary(item => item.Path.Last(), item => item.Implementation ?? "\n", StringComparer.OrdinalIgnoreCase);
         }
 

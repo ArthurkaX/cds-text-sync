@@ -28,7 +28,7 @@ namespace Cts.Agent
             // structured view itself is the node a root folder goes below.
             var parent = spec.AtRoot ? null : ObjectMeta(handle, spec.ParentGuid, "GetObjectToRead");
             var parentObject = parent == null ? null : Prop(_metaObjectIface, parent, "Object");
-            var factory = Factory(spec.TypeGuids, parentObject);
+            var factory = Factory(spec.TypeGuids, parentObject, spec.Kind == "accessor" ? spec.Name : null);
             // A folder, or anything directly below one, is placed through the
             // structured view: a plain AddObject with a folder (or Application)
             // parent lands at the project root instead of inside the folder.
@@ -361,25 +361,23 @@ namespace Cts.Agent
 
         // The factory whose object type is one of `types`, the first type that
         // has one first.  A type may have several factories -- a property has an
-        // interface-only one and the plain one -- that differ in which parents
-        // they accept, so the first that accepts `parent` (when given) wins.
-        object Factory(IReadOnlyList<Guid> types, object parent = null)
+        // interface-only one and the plain one, an accessor a Get and a Set one
+        // for each kind of property -- that differ in which parents they accept,
+        // so the first that accepts `parent` (when given) wins, of any of the
+        // types; `accessor` (Get or Set) keeps the factories whose IsGet says so.
+        object Factory(IReadOnlyList<Guid> types, object parent = null, string accessor = null)
         {
             var manager = Prop(_objectManagerIface, _objectManager, "ObjectFactoryManager");
+            var order = types.ToList();
             var factories = ((Array)Prop(manager.GetType(), manager, "Factories")).Cast<object>()
-                .Select(factory => new { Factory = factory, Type = FactoryType(factory) }).ToList();
-            foreach (var type in types)
-            {
-                object fallback = null;
-                foreach (var candidate in factories.Where(candidate => candidate.Type == type))
-                {
-                    if (parent == null || Accepts(candidate.Factory, parent)) return candidate.Factory;
-                    if (fallback == null) fallback = candidate.Factory;
-                }
-                if (fallback != null) return fallback;
-            }
-            throw new ProtocolException(ErrorCodes.Unavailable,
-                "this IDE has no factory for type " + string.Join(" or ", types.Select(type => type.ToString("D")).ToArray()));
+                .Select(factory => new { Factory = factory, Type = FactoryType(factory) })
+                .Where(candidate => order.Contains(candidate.Type)
+                    && (accessor == null || (bool)Prop(candidate.Factory.GetType(), candidate.Factory, "IsGet") == (accessor == "Get")))
+                .OrderBy(candidate => order.IndexOf(candidate.Type)).Select(candidate => candidate.Factory).ToList();
+            if (factories.Count == 0)
+                throw new ProtocolException(ErrorCodes.Unavailable,
+                    "this IDE has no factory for type " + string.Join(" or ", types.Select(type => type.ToString("D")).ToArray()));
+            return factories.FirstOrDefault(factory => parent == null || Accepts(factory, parent)) ?? factories[0];
         }
 
         // A factory's object type GUID; empty for a factory whose object class
@@ -408,7 +406,7 @@ namespace Cts.Agent
         ProtocolException BadParent(ObjectCreate spec, object parent)
         {
             return new ProtocolException(ErrorCodes.BadParams,
-                "a " + spec.Kind + " cannot be created " + Where(parent));
+                ("aeiou".IndexOf(spec.Kind[0]) >= 0 ? "an " : "a ") + spec.Kind + " cannot be created " + Where(parent));
         }
 
         string Where(object parent) => parent == null ? "at the project root" : "below " + NameOf(parent);

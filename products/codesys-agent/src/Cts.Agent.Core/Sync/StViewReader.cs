@@ -24,6 +24,8 @@ namespace Cts.Sync
 
         // The object's place in the tree, "Folder/POU/Method".
         internal string Key => string.Join("/", Path);
+        // A property's Get or Set.
+        internal bool IsAccessor => Kind == "GET" || Kind == "SET";
 
         // The parts two texts of one object differ in: blank lines and spaces at a part's
         // edges and a declaration's END line say nothing.
