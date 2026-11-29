@@ -47,6 +47,67 @@ namespace Cts.Agent.Core.Tests
             Assert.Equal(new[] { "FB_Link", "FB_Link/Cleanup", "FB_Link/Send", "FB_Link/Ready", "FB_Link/Ready/Get" }, view.Objects.Select(item => item.Key).ToArray());
         }
 
+        static StViewResult Read(string file, string text) => StViewReader.ReadFile(file, System.Text.Encoding.UTF8.GetBytes(text));
+
+        [Fact]
+        public void Reader_takes_a_member_whose_leading_comment_holds_a_nested_comment()
+        {
+            var view = Read("FB.st", "FUNCTION_BLOCK FB\nVAR_INPUT\nEND_VAR\nVAR_OUTPUT\nEND_VAR\nVAR\nEND_VAR\nEND_FUNCTION_BLOCK\n\n(*\n(* This is an issue *)\n*)\nMETHOD METH : BOOL\nVAR_INPUT\nEND_VAR\nEND_METHOD\n");
+            Assert.Empty(view.Errors);
+            Assert.Equal(new[] { "FB", "FB/METH" }, view.Objects.Select(item => item.Key).ToArray());
+            var method = view.Objects[1];
+            Assert.Equal("METHOD", method.Kind);
+            Assert.Equal("(*\n(* This is an issue *)\n*)\nMETHOD METH : BOOL\nVAR_INPUT\nEND_VAR", method.Declaration);
+            Assert.Equal(10, method.DeclarationLine);
+        }
+
+        [Fact]
+        public void Reader_leaves_a_commented_out_member_inside_the_comment()
+        {
+            // An old method kept in a comment above the next one, END line and
+            // marker included, is part of that method's declaration.
+            var text = "FUNCTION_BLOCK FB_Old\n// --- implementation ---\n;\nEND_FUNCTION_BLOCK\n\n(*\nMETHOD Gone : BOOL\n// --- implementation ---\nGone := TRUE; (* was *)\nEND_METHOD\n*)\nMETHOD Kept : BOOL\n// --- implementation ---\nKept := TRUE;\nEND_METHOD\n\nPROPERTY P : INT\nGET\n// --- implementation ---\n(*\nEND_GET\nSET\n*)\nP := 1;\nEND_GET\nEND_PROPERTY\n";
+            var view = Read("FB_Old.st", text);
+            Assert.Empty(view.Errors);
+            Assert.Equal(new[] { "FB_Old", "FB_Old/Kept", "FB_Old/P", "FB_Old/P/Get" }, view.Objects.Select(item => item.Key).ToArray());
+            var kept = view.Objects[1];
+            Assert.StartsWith("(*\nMETHOD Gone : BOOL\n", kept.Declaration);
+            Assert.EndsWith("*)\nMETHOD Kept : BOOL", kept.Declaration);
+            Assert.Equal("Kept := TRUE;", kept.Implementation);
+            Assert.Equal("(*\nEND_GET\nSET\n*)\nP := 1;", view.Objects[3].Implementation);
+        }
+
+        [Fact]
+        public void Reader_finds_headers_past_comments_strings_and_pragmas()
+        {
+            var text = "{attribute 'qualified_only'}\n(* (* owner *) note *) FUNCTION_BLOCK FB_Mix\nVAR\n sOpen : STRING := '(* no comment';\n sClose : STRING := '*)';\nEND_VAR\n// --- implementation ---\n// (* a line comment opens nothing\nsOpen := '(*';\nEND_FUNCTION_BLOCK\n\n{warning 'check'}\n(* doc *) METHOD (* why *) Run : BOOL\n// --- implementation ---\nRun := TRUE;\nEND_METHOD\n\nACTION Tidy:\n(* (* *) *)\nEND_ACTION\n";
+            var view = Read("FB_Mix.st", text);
+            Assert.Empty(view.Errors);
+            Assert.Equal(new[] { "FB_Mix", "FB_Mix/Run", "FB_Mix/Tidy" }, view.Objects.Select(item => item.Key).ToArray());
+            Assert.Equal(new[] { "FUNCTION_BLOCK", "METHOD", "ACTION" }, view.Objects.Select(item => item.Kind).ToArray());
+            Assert.Equal("// (* a line comment opens nothing\nsOpen := '(*';", view.Objects[0].Implementation);
+            Assert.Equal("(* (* *) *)", view.Objects[2].Implementation);
+        }
+
+        [Fact]
+        public void Reader_names_the_line_of_a_comment_nothing_closes()
+        {
+            var view = Read("FB_Open.st", "FUNCTION_BLOCK FB_Open\n// --- implementation ---\n(* one (* two *)\n;\nEND_FUNCTION_BLOCK\n");
+            var error = Assert.Single(view.Errors);
+            Assert.Contains("line 3: this (* comment is not closed", error.Reason);
+            Assert.Empty(view.Objects);
+        }
+
+        [Fact]
+        public void Reader_takes_a_nested_comment_in_the_old_member_file_layout()
+        {
+            var view = Read("FB_A.Run.st", "(*\n(* old *)\n*)\nMETHOD Run : BOOL\n// --- implementation ---\nRun := TRUE;\n");
+            Assert.Empty(view.Errors);
+            var method = Assert.Single(view.Objects);
+            Assert.Equal("METHOD", method.Kind);
+            Assert.Equal("Run := TRUE;", method.Implementation);
+        }
+
         [Fact]
         public void Reader_normalizes_bom_and_crlf_and_reports_malformed_files_atomically()
         {

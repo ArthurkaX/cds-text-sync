@@ -149,68 +149,95 @@ namespace Cts.Sync
             return found.Count == 0 ? 0 : start.Value + found.OrderBy(i => Math.Abs(i - Math.Max(0, partLine - 1))).First();
         }
 
+        // A file's lines, and each as code: comments and pragmas blanked, so
+        // that an END line, a header or an accessor inside a comment is none,
+        // and the implementation marker kept where it is not inside a block
+        // comment.
+        sealed class StLines
+        {
+            internal string[] Raw, Code;
+        }
+
+        static StLines Lex(string text)
+        {
+            var comments = StText.Comments(text);
+            var open = comments.FirstOrDefault(comment => !comment.Closed);
+            if (open != null) throw new FormatException("line " + StText.LineColumn(text, open.Start).Key + ": this (* comment is not closed; comments nest, so each (* inside it needs its own *)");
+            var raw = text.Split('\n');
+            var code = StText.Blank(text).Split('\n');
+            for (int i = 0, at = 0; i < raw.Length; at += raw[i].Length + 1, i++)
+            {
+                if (raw[i].Trim() != StPragma.ImplementationMarker) continue;
+                var start = at + raw[i].Length - raw[i].TrimStart().Length;
+                if (!comments.Any(comment => comment.Block && comment.Start < start && start < comment.End)) code[i] = raw[i];
+            }
+            return new StLines { Raw = raw, Code = code };
+        }
+
         static void Parse(string file, string text, IList<StViewObject> output)
         {
-            var lines = text.Split('\n');
+            var source = Lex(text);
+            var code = source.Code;
             var names = Path.GetFileNameWithoutExtension(file).Split('.').ToArray();
             var folder = Path.GetDirectoryName(file)?.Replace('\\', '/').Split('/').Where(x => x.Length > 0).ToArray() ?? new string[0];
             var rootPath = folder.Concat(new[] { names[0] }).ToArray();
             if (names.Length > 1)
             {
                 // The old layout, one member per file (Owner.Member.st, Owner.Property.Get.st), which an import still takes.
-                var last = lines.Length - 1;
+                var last = code.Length - 1;
                 var accessor = names.Length > 2 && (names[names.Length - 1].Equals("Get", StringComparison.OrdinalIgnoreCase) || names[names.Length - 1].Equals("Set", StringComparison.OrdinalIgnoreCase));
-                var memberKind = Regex.IsMatch(FirstCodeLine(lines, 0, last), @"^ACTION\s+\w+", RegexOptions.IgnoreCase) ? "ACTION"
-                    : accessor ? names[names.Length - 1].ToUpperInvariant() : Header(lines, 0, last);
-                output.Add(Make(file, folder.Concat(names).ToArray(), memberKind, lines, 0, last));
+                var memberKind = Regex.IsMatch(FirstCodeLine(code, 0, last), @"^ACTION\s+\w+", RegexOptions.IgnoreCase) ? "ACTION"
+                    : accessor ? names[names.Length - 1].ToUpperInvariant() : Header(code, 0, last);
+                output.Add(Make(file, folder.Concat(names).ToArray(), memberKind, source, 0, last));
                 return;
             }
             var blocks = new List<Tuple<int, int, string>>();
             var start = 0;
-            for (var i = 0; i < lines.Length; i++)
+            for (var i = 0; i < code.Length; i++)
             {
-                var end = Regex.Match(lines[i].Trim(), @"^END_(" + string.Join("|", StPragma.EndKeywords) + @")\b", RegexOptions.IgnoreCase);
+                var end = Regex.Match(code[i].Trim(), @"^END_(" + string.Join("|", StPragma.EndKeywords) + @")\b", RegexOptions.IgnoreCase);
                 if (!end.Success || end.Groups[1].Value.Equals("GET", StringComparison.OrdinalIgnoreCase) || end.Groups[1].Value.Equals("SET", StringComparison.OrdinalIgnoreCase)) continue;
                 blocks.Add(Tuple.Create(start, i, end.Groups[1].Value.ToUpperInvariant()));
                 start = i + 1;
             }
-            var ownerKind = Header(lines, 0, Math.Max(0, lines.Length - 1));
+            var ownerKind = Header(code, 0, Math.Max(0, code.Length - 1));
             if (blocks.Count == 0 && StPragma.EndForKind(ownerKind) != null) throw new FormatException("line 1: " + StPragma.EndForKind(ownerKind) + " is missing; see cts guide commands --section \"Files on disk\" for .st templates");
-            if (blocks.Count > 0 && lines.Skip(start).Any(line => line.Trim().Length > 0)) throw new FormatException("line " + (start + 1) + ": expected a closed object block");
-            if (blocks.Count == 0) blocks.Add(Tuple.Create(0, lines.Length - 1, ""));
+            if (blocks.Count > 0 && code.Skip(start).Any(line => line.Trim().Length > 0)) throw new FormatException("line " + (start + 1) + ": expected a closed object block");
+            if (blocks.Count == 0) blocks.Add(Tuple.Create(0, code.Length - 1, ""));
             var firstBlock = blocks[0];
-            var kind = Header(lines, firstBlock.Item1, firstBlock.Item2);
-            if (kind.Length == 0) kind = Keyword(lines, firstBlock.Item1, firstBlock.Item2);
-            output.Add(Make(file, rootPath, kind, lines, firstBlock.Item1, firstBlock.Item2 - (firstBlock.Item3.Length == 0 ? 0 : 1)));
+            var kind = Header(code, firstBlock.Item1, firstBlock.Item2);
+            if (kind.Length == 0) kind = Keyword(code, firstBlock.Item1, firstBlock.Item2);
+            output.Add(Make(file, rootPath, kind, source, firstBlock.Item1, firstBlock.Item2 - (firstBlock.Item3.Length == 0 ? 0 : 1)));
             var memberBlocks = blocks.Skip(1).ToList();
             for (var b = 0; b < memberBlocks.Count; b++)
             {
                 var block = memberBlocks[b];
-                var memberKind = Header(lines, block.Item1, block.Item2);
-                var memberName = HeaderName(lines, block.Item1, block.Item2);
-                var actionHeader = Regex.Match(FirstCodeLine(lines, block.Item1, block.Item2), @"^ACTION\s+(\w+)", RegexOptions.IgnoreCase);
+                var memberKind = Header(code, block.Item1, block.Item2);
+                var memberName = HeaderName(code, block.Item1, block.Item2);
+                var actionHeader = Regex.Match(FirstCodeLine(code, block.Item1, block.Item2), @"^ACTION\s+(\w+)", RegexOptions.IgnoreCase);
                 if (memberKind.Length == 0 && actionHeader.Success) { memberKind = "ACTION"; memberName = actionHeader.Groups[1].Value; }
                 if (memberKind.Length == 0) throw new FormatException("line " + (block.Item1 + 1) + ": expected a member header");
                 if (memberKind == "PROPERTY")
                 {
-                    var accessorStart = Array.FindIndex(lines, block.Item1 + 1, Math.Max(0, block.Item2 - block.Item1 - 1), x => x.Trim() == "GET" || x.Trim() == "SET");
-                    var prop = Make(file, rootPath.Concat(new[] { memberName }).ToArray(), memberKind, lines, block.Item1, accessorStart < 0 ? block.Item2 - 1 : accessorStart - 1);
+                    var accessorStart = Array.FindIndex(code, block.Item1 + 1, Math.Max(0, block.Item2 - block.Item1 - 1), x => x.Trim() == "GET" || x.Trim() == "SET");
+                    var prop = Make(file, rootPath.Concat(new[] { memberName }).ToArray(), memberKind, source, block.Item1, accessorStart < 0 ? block.Item2 - 1 : accessorStart - 1);
                     output.Add(prop);
                     for (var i = block.Item1 + 1; i < block.Item2; i++)
-                        if (lines[i].Trim() == "GET" || lines[i].Trim() == "SET")
+                        if (code[i].Trim() == "GET" || code[i].Trim() == "SET")
                         {
-                            var ak = lines[i].Trim(); var close = Array.FindIndex(lines, i + 1, block.Item2 - i - 1, x => x.Trim().Equals(StPragma.EndForKind(ak), StringComparison.OrdinalIgnoreCase));
+                            var ak = code[i].Trim(); var close = Array.FindIndex(code, i + 1, block.Item2 - i - 1, x => x.Trim().Equals(StPragma.EndForKind(ak), StringComparison.OrdinalIgnoreCase));
                             if (close < 0) throw new FormatException("line " + (i + 1) + ": accessor is not closed");
-                            output.Add(Make(file, rootPath.Concat(new[] { memberName, ak.Substring(0, 1) + ak.Substring(1).ToLowerInvariant() }).ToArray(), ak, lines, i + 1, close - 1)); i = close;
+                            output.Add(Make(file, rootPath.Concat(new[] { memberName, ak.Substring(0, 1) + ak.Substring(1).ToLowerInvariant() }).ToArray(), ak, source, i + 1, close - 1)); i = close;
                         }
                 }
-                else output.Add(Make(file, rootPath.Concat(new[] { memberName }).ToArray(), memberKind, lines, block.Item1, block.Item2 - 1));
+                else output.Add(Make(file, rootPath.Concat(new[] { memberName }).ToArray(), memberKind, source, block.Item1, block.Item2 - 1));
             }
         }
 
-        static StViewObject Make(string file, string[] path, string kind, string[] lines, int first, int last)
+        static StViewObject Make(string file, string[] path, string kind, StLines source, int first, int last)
         {
-            var marker = Array.FindIndex(lines, first, Math.Max(0, last - first + 1), x => x.Trim() == StPragma.ImplementationMarker);
+            var lines = source.Raw;
+            var marker = Array.FindIndex(source.Code, first, Math.Max(0, last - first + 1), x => x.Trim() == StPragma.ImplementationMarker);
             int? il = null;
             string impl;
             string decl;
@@ -220,7 +247,7 @@ namespace Cts.Sync
             IDictionary<string, string> settings = new Dictionary<string, string>();
             if (kind == "ACTION")
             {
-                var header = Array.FindIndex(lines, first, Math.Max(0, last - first + 1), x => Regex.IsMatch(x.Trim(), @"^ACTION\s+", RegexOptions.IgnoreCase));
+                var header = Array.FindIndex(source.Code, first, Math.Max(0, last - first + 1), x => Regex.IsMatch(x.Trim(), @"^ACTION\s+", RegexOptions.IgnoreCase));
                 decl = Text(lines, first, header - 1, out dl);
                 impl = Text(lines, header + 1, last, out il);
             }
@@ -253,15 +280,12 @@ namespace Cts.Sync
         static string Header(string[] lines, int first, int last) => Regex.Match(FirstCodeLine(lines, first, last), @"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE|METHOD|PROPERTY)\b", RegexOptions.IgnoreCase).Groups[1].Value.ToUpperInvariant();
         static string HeaderName(string[] lines, int first, int last) => Regex.Match(FirstCodeLine(lines, first, last), @"^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE|METHOD|PROPERTY)(?:\s+(?:PUBLIC|PRIVATE|PROTECTED|INTERNAL|ABSTRACT|FINAL)\b)*\s+(\w+)", RegexOptions.IgnoreCase).Groups[1].Value;
         static string Keyword(string[] lines, int first, int last) => Regex.Match(FirstCodeLine(lines, first, last), @"^\s*(VAR_GLOBAL|TYPE)\b", RegexOptions.IgnoreCase).Groups[1].Value.ToUpperInvariant();
-        static string FirstCodeLine(string[] lines, int first, int last)
+        static string FirstCodeLine(string[] code, int first, int last)
         {
-            var inComment = false;
-            for (var i = first; i <= last && i < lines.Length; i++)
+            for (var i = first; i <= last && i < code.Length; i++)
             {
-                var line = lines[i].Trim();
-                if (inComment) { if (line.Contains("*)")) inComment = false; continue; }
-                if (line.Length == 0 || line.StartsWith("//") || line.StartsWith("(*") || line.StartsWith("{attribute", StringComparison.OrdinalIgnoreCase)) { if (line.StartsWith("(*") && !line.Contains("*)")) inComment = true; continue; }
-                return line;
+                var line = code[i].Trim();
+                if (line.Length > 0 && line != StPragma.ImplementationMarker) return line;
             }
             return "";
         }

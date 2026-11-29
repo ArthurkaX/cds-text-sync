@@ -7,7 +7,8 @@ namespace Cts.Agent
     // The blind Structured Text lexer: comments, pragmas and string contents
     // become spaces, so a keyword or a ';' inside them never counts. Only
     // characters are replaced and line breaks stay, so an offset in the
-    // blanked text is the same character in the source.
+    // blanked text is the same character in the source. Block comments nest
+    // as CODESYS reads them: "(* a (* b *) c *)" is one comment.
     internal static class StText
     {
         static readonly Regex Whitespace = new Regex(@"\s+");
@@ -51,13 +52,7 @@ namespace Cts.Agent
                 { while (i < chars.Length && chars[i] != '\n') chars[i++] = ' '; continue; }
                 if (i + 1 < chars.Length && chars[i] == '(' && chars[i + 1] == '*')
                 {
-                    chars[i++] = ' '; chars[i++] = ' ';
-                    while (i < chars.Length)
-                    {
-                        if (i + 1 < chars.Length && chars[i] == '*' && chars[i + 1] == ')') { chars[i++] = ' '; chars[i++] = ' '; break; }
-                        if (chars[i] != '\n') chars[i] = ' ';
-                        i++;
-                    }
+                    for (var end = BlockEnd(text, i, out _); i < end; i++) if (chars[i] != '\n') chars[i] = ' ';
                     continue;
                 }
                 if (chars[i] == '{')
@@ -113,14 +108,32 @@ namespace Cts.Agent
             return text.Length;
         }
 
+        // The end of the block comment opening at i, after the "*)" that
+        // closes it, the ones of the comments inside it skipped; the text's
+        // end when nothing closes it.
+        static int BlockEnd(string text, int i, out bool closed)
+        {
+            var depth = 0;
+            while (i + 1 < text.Length)
+            {
+                if (text[i] == '(' && text[i + 1] == '*') { depth++; i += 2; }
+                else if (text[i] == '*' && text[i + 1] == ')') { i += 2; if (--depth == 0) { closed = true; return i; } }
+                else i++;
+            }
+            closed = false;
+            return text.Length;
+        }
+
         internal sealed class Comment
         {
             internal int Start, End;
             internal string Content;
+            internal bool Block, Closed;
         }
 
         // Line and block comments: where each starts and ends, and the text
-        // between its delimiters.
+        // between its delimiters; a block comment nothing closes runs to the
+        // text's end.
         internal static List<Comment> Comments(string text)
         {
             var found = new List<Comment>();
@@ -137,18 +150,14 @@ namespace Cts.Agent
                     var start = i;
                     i += 2;
                     while (i < n && text[i] != '\n') i++;
-                    found.Add(new Comment { Start = start, End = i, Content = text.Substring(start + 2, i - start - 2) });
+                    found.Add(new Comment { Start = start, End = i, Content = text.Substring(start + 2, i - start - 2), Closed = true });
                     continue;
                 }
                 if (c == '(' && next == '*')
                 {
                     var start = i;
-                    i += 2;
-                    var contentStart = i;
-                    while (i < n && !(text[i] == '*' && i + 1 < n && text[i + 1] == ')')) i++;
-                    var contentEnd = i;
-                    if (i < n) i += 2;
-                    found.Add(new Comment { Start = start, End = i, Content = text.Substring(contentStart, contentEnd - contentStart) });
+                    i = BlockEnd(text, i, out var closed);
+                    found.Add(new Comment { Start = start, End = i, Content = text.Substring(start + 2, i - start - (closed ? 4 : 2)), Block = true, Closed = closed });
                     continue;
                 }
                 i++;

@@ -21,6 +21,29 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void BlockCommentsNestAsCodesysReadsThem()
+        {
+            const string source = "a (* b (* c *) d *) e '(*' // (* f\ng (*) h *) i";
+            var blank = StText.Blank(source);
+            Assert.Equal(source.Length, blank.Length);
+            Assert.Equal(source.IndexOf('\n'), blank.IndexOf('\n'));
+            Assert.Equal("a e '(*' g i", StText.Squeezed(blank));
+            var comments = StText.Comments(source);
+            Assert.Equal(new[] { " b (* c *) d ", " (* f", ") h " }, comments.Select(comment => comment.Content).ToArray());
+            Assert.All(comments, comment => Assert.True(comment.Closed));
+            var open = Assert.Single(StText.Comments("x (* a (* b *)\ny"));
+            Assert.False(open.Closed);
+            Assert.Equal(" a (* b *)\ny", open.Content);
+        }
+
+        [Fact]
+        public void IndentsPastANestedComment()
+        {
+            const string source = "IF ready THEN\nrun();\n(* off\n(* old *)\nIF other THEN\n*)\nstop();\nEND_IF";
+            Assert.Equal("IF ready THEN\n    run();\n(* off\n(* old *)\nIF other THEN\n*)\n    stop();\nEND_IF", StFormatter.Format(source, false));
+        }
+
+        [Fact]
         public void KeepsCrLf()
         {
             const string source = "IF ready THEN\r\nrun();\r\nEND_IF";
