@@ -104,7 +104,7 @@ namespace Cts.Cli
                 Arguments = "[NAME]",
                 ArgumentLimit = 1,
                 Summary = "Read one project object from the IDE",
-                Description = "Read an object by name, path or GUID. --body renders the same .st or XML file cts export writes.",
+                Description = "Read an object by name, path or GUID. A member is <POU>.<Member>, as cts new names it. --body renders the same .st or XML file cts export writes.",
                 Options = new[]
                 {
                     CliOption.Switch("--body", "body", "Return the exported object body"),

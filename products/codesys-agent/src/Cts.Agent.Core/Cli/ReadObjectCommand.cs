@@ -18,6 +18,7 @@ namespace Cts.Cli
             var name = o.Text("name", "");
             if (string.IsNullOrEmpty(name)) name = o.Arguments.FirstOrDefault() ?? "";
             if (guid.Length == 0 && path.Length == 0 && name.Length == 0) throw Failure("read-object needs a name, --path or --guid");
+            var asked = guid.Length > 0 ? "with GUID " + guid : path.Length > 0 ? "at " + path : name;
             IDictionary<string, object> match = null;
             if (guid.Length > 0)
             {
@@ -31,13 +32,20 @@ namespace Cts.Cli
                 var parts = Parts(path);
                 name = parts.LastOrDefault() ?? name;
                 var found = Maps(call.Call("objects.find", new Dictionary<string, object> { { "name", name } }), "matches");
+                // A member as cts new names it, FB_Pump.Start or FB_Pump.Speed.Get.
+                if (!found.Any() && parts.Count == 0 && name.Contains('.'))
+                {
+                    parts = name.Split('.').ToList();
+                    name = parts.Last();
+                    found = Maps(call.Call("objects.find", new Dictionary<string, object> { { "name", name } }), "matches");
+                }
                 var wanted = parts.Count == 0 ? null : string.Join("/", parts);
                 var candidates = found.Where(m => wanted == null || EndsWithPath(Value(m, "path") as string, wanted)).ToList();
                 if (candidates.Count > 1) throw Failure("Object name is ambiguous: " + string.Join(", ", candidates.Select(m => Convert.ToString(Value(m, "path")) + "")) + "; pass --path");
                 match = candidates.FirstOrDefault();
                 guid = Convert.ToString(Value(match, "guid")) ?? "";
             }
-            if (match == null) throw Failure("Object not found");
+            if (match == null) throw Failure("no object " + asked + " in the IDE; a member is <POU>.<Member> or --path <POU>/<Member>");
             var objName = Convert.ToString(Value(match, "name")) ?? name;
             var objPath = Convert.ToString(Value(match, "path")) ?? "";
             var objType = Convert.ToString(Value(match, "type")) ?? "";

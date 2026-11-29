@@ -184,6 +184,30 @@ namespace Cts.Agent.Tests
             finally { Directory.Delete(root, true); }
         }
 
+        [Fact]
+        public void New_member_needs_no_application_folder_and_takes_parent_to_pick_its_pou()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-new-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(root, "project-view", "PLC", "Logic", "A"));
+            Directory.CreateDirectory(Path.Combine(root, "project-view", "PLC", "Logic", "B"));
+            try
+            {
+                File.WriteAllText(Path.Combine(root, "cds-text-sync.json"), "{}");
+                File.WriteAllText(Path.Combine(root, "project-view", "PLC", "Logic", "A", "FB_Nest.st"), "FUNCTION_BLOCK FB_Nest\nVAR\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
+                var made = Create(root, "method", "FB_Nest.Run");
+                Assert.Equal("PLC/Logic/A/FB_Nest.st", made["path"]);
+                Assert.Contains("METHOD Run : BOOL", File.ReadAllText(Path.Combine(root, "project-view", "PLC", "Logic", "A", "FB_Nest.st")));
+                File.WriteAllText(Path.Combine(root, "project-view", "PLC", "Logic", "B", "FB_Nest.st"), "FUNCTION_BLOCK FB_Nest\nVAR\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
+                var twice = Assert.Throws<CliFailure>(() => Create(root, "method", "FB_Nest.Stop"));
+                Assert.Contains("FB_Nest.st is in several folders: PLC/Logic/A, PLC/Logic/B; pass --parent <folder>", twice.Message);
+                Assert.Equal("PLC/Logic/B/FB_Nest.st", Create(root, "action", "FB_Nest.Tidy", "--parent", "PLC/Logic/B")["path"]);
+                Assert.Contains("ACTION Tidy:", File.ReadAllText(Path.Combine(root, "project-view", "PLC", "Logic", "B", "FB_Nest.st")));
+                var elsewhere = Assert.Throws<CliFailure>(() => Create(root, "method", "FB_Nest.Halt", "--parent", "PLC"));
+                Assert.Contains("no POU file found for FB_Nest in PLC", elsewhere.Message);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         static IDictionary<string, object> Create(string root, string kind, string name, params string[] extra)
         {
             var args = new List<string> { "new", kind, name, "--sync-folder", root };
@@ -210,6 +234,28 @@ namespace Cts.Agent.Tests
             Assert.Equal("Application/MAIN", data["path"]);
             Assert.Equal("PROGRAM MAIN", data["declaration"]);
             Assert.Equal(new[] { "objects.find", "objects.text" }, calls);
+        }
+
+        [Fact]
+        public void Read_object_takes_a_member_as_cts_new_names_it()
+        {
+            var command = CliCommands.Find(new[] { "read-object" });
+            var hello = new Hello(42, new Dictionary<string, object>());
+            var asked = new List<string>();
+            IDictionary<string, object> Fake(string method, IDictionary<string, object> args)
+            {
+                if (method != "objects.find") return new Dictionary<string, object> { { "name", "Start" }, { "declaration", "METHOD Start : BOOL" } };
+                asked.Add((string)args["name"]);
+                if ((string)args["name"] != "Start") return new Dictionary<string, object> { { "matches", new List<object>() } };
+                return new Dictionary<string, object> { { "matches", new List<object> {
+                    new Dictionary<string, object> { { "name", "Start" }, { "path", "PLC/Application/FB_Pump/Start" }, { "guid", "a1" }, { "type", "method" } },
+                    new Dictionary<string, object> { { "name", "Start" }, { "path", "PLC/Application/FB_Fan/Start" }, { "guid", "b2" }, { "type", "method" } } } } };
+            }
+            var data = command.Execute(new CliCall(command, CliOptions.Parse(new[] { "read-object", "FB_Pump.Start" }, null, command), hello, 30, Fake));
+            Assert.Equal("a1", data["guid"]);
+            Assert.Equal(new[] { "FB_Pump.Start", "Start" }, asked);
+            var missing = Assert.Throws<CliFailure>(() => command.Execute(new CliCall(command, CliOptions.Parse(new[] { "read-object", "FB_Valve.Start" }, null, command), hello, 30, Fake)));
+            Assert.Contains("no object FB_Valve.Start in the IDE; a member is <POU>.<Member>", missing.Message);
         }
 
         [Fact]

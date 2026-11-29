@@ -14,7 +14,7 @@ namespace Cts.Cli
     {
         internal static readonly IList<CliOption> Options = new[] {
             CliOption.Text("--sync-folder", "sync_folder", "PATH", "Sync folder (default: search upward)"),
-            CliOption.Text("--parent", "parent", "PATH", "Folder in the view; . is the project root (the POUs view, shared by every application); default: the Application folder"),
+            CliOption.Text("--parent", "parent", "PATH", "Folder in the view; . is the project root (the POUs view, shared by every application); default: the Application folder; for a member, the folder of its POU's file when several folders hold one"),
             CliOption.Text("--text", "text", "TEXT", "The body; for a POU or method, VAR...END_VAR blocks at its start go into the declaration"),
             CliOption.Text("--text-file", "text_file", "PATH", "Read declaration or implementation from a file"),
             CliOption.Text("--kind", "kind", "KIND", "POU kind or DUT kind"),
@@ -41,8 +41,9 @@ namespace Cts.Cli
             var body = o.Text("text", "");
             var textFile = o.Text("text_file", "");
             if (!string.IsNullOrEmpty(textFile)) body = File.ReadAllText(textFile, Encoding.UTF8);
+            var member = kind == "method" || kind == "action" || kind == "property";
             var parent = o.Text("parent", "");
-            if (string.IsNullOrEmpty(parent))
+            if (string.IsNullOrEmpty(parent) && !member)
             {
                 if (!Directory.Exists(view)) throw Refuse("no view root at " + view + "; export the project once first");
                 var application = Directory.GetDirectories(view, "Application", SearchOption.AllDirectories)
@@ -52,7 +53,6 @@ namespace Cts.Cli
             }
             parent = parent == "." || parent == "/" ? "" : parent.Replace('\\', '/').Trim('/');
             if (parent.Split('/').Any(p => p == "..")) throw Refuse("parent path may not leave the view");
-            var member = kind == "method" || kind == "action" || kind == "property";
             string owner = null, objectName = name;
             if (member) { var parts = name.Split('.'); if (parts.Length != 2) throw Refuse("a member name must be <POU>.<Member>"); owner = parts[0]; objectName = parts[1]; }
             if (!Regex.IsMatch(objectName, "^[A-Za-z_][A-Za-z0-9_]*$") || Regex.IsMatch(objectName, "^(PROGRAM|FUNCTION|FUNCTION_BLOCK|TYPE|VAR|VAR_GLOBAL|END_VAR)$", RegexOptions.IgnoreCase))
@@ -69,12 +69,9 @@ namespace Cts.Cli
             if (kind == "interface" && body.Length > 0) throw Refuse("an interface has no body; add its members with cts new method|property " + objectName + ".<Member>");
             // The header's inheritance as CODESYS writes it: EXTENDS before IMPLEMENTS.
             var heritage = (extends.Length == 0 ? "" : " EXTENDS " + extends) + (implements.Length == 0 ? "" : " IMPLEMENTS " + implements);
-            if (member && o.Text("parent", "").Length > 0) throw Refuse("a member goes into its POU's file; --parent is not used");
             if (o.Text("language", "").Length > 0 && o.Text("language", "") != "st") throw Refuse("only Structured Text is supported (--language st)");
             var relative = member ? owner + ".st" : (parent.Length == 0 ? "" : parent + "/") + objectName + ".st";
-            var path = member
-                ? Directory.GetFiles(view, "*.st", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).FirstOrDefault(p => string.Equals(Path.GetFileName(p), owner + ".st", StringComparison.OrdinalIgnoreCase))
-                : PathSafety.SafePath(view, relative);
+            var path = member ? OwnerFile(view, owner, parent) : PathSafety.SafePath(view, relative);
             if (path == null) throw Refuse(member ? "no POU file found for " + owner : "object path leaves the view");
             relative = path.Substring(Path.GetFullPath(view).TrimEnd(Path.DirectorySeparatorChar).Length + 1).Replace(Path.DirectorySeparatorChar, '/');
             if (member) parent = Path.GetDirectoryName(relative) ?? "";
@@ -150,6 +147,22 @@ namespace Cts.Cli
             var marker = text.IndexOf(StPragma.ImplementationMarker, StringComparison.Ordinal);
             var end = Math.Min(marker < 0 ? blanked.Length : marker, members.Count == 0 ? blanked.Length : members[0].Index);
             return Regex.IsMatch(blanked.Substring(0, end), @"(?:^|[;,])[ \t]*" + Regex.Escape(name) + @"[ \t]*(?:,|:(?!=))", RegexOptions.Multiline | RegexOptions.IgnoreCase);
+        }
+
+        // The .st file of a member's owner: the one of its name in the view, or
+        // in *parent* when several folders hold one.
+        static string OwnerFile(string view, string owner, string parent)
+        {
+            if (!Directory.Exists(view)) throw Refuse("no view root at " + view + "; export the project once first");
+            var root = Path.GetFullPath(view).TrimEnd(Path.DirectorySeparatorChar);
+            var files = Directory.GetFiles(root, "*.st", SearchOption.AllDirectories)
+                .Where(p => string.Equals(Path.GetFileName(p), owner + ".st", StringComparison.OrdinalIgnoreCase))
+                .Select(p => new { Path = p, Folder = (Path.GetDirectoryName(p).Length > root.Length ? Path.GetDirectoryName(p).Substring(root.Length + 1) : "").Replace(Path.DirectorySeparatorChar, '/') })
+                .Where(f => parent.Length == 0 || string.Equals(f.Folder, parent, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
+            if (files.Count == 0) throw Refuse("no POU file found for " + owner + (parent.Length == 0 ? "" : " in " + parent));
+            if (files.Count > 1) throw Refuse(owner + ".st is in several folders: " + string.Join(", ", files.Select(f => f.Folder.Length == 0 ? "." : f.Folder)) + "; pass --parent <folder>");
+            return files[0].Path;
         }
 
         // The declaration's tables aligned as cts fmt aligns them, so a new

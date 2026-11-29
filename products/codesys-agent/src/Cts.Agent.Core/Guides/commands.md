@@ -330,7 +330,8 @@ read is named in `failed`.
 `cts read-object` returns identity and, for a text object, its declaration and
 implementation; it is served by the in-IDE agent. Select the object by name, by `--guid`, or by `--path` — the whole tree
 path or its end (`Application/MAIN`), which tells a POU from a task call of
-the same name. Add `--body` to get the object's **content** byte for byte as
+the same name. A method, property or action is `<POU>.<Member>`, as
+`cts new` names it (`cts read-object FB_Pump.Start`). Add `--body` to get the object's **content** byte for byte as
 `cts export` writes its file: the `.st` of a POU, GVL or DUT (an FB with its
 methods, properties and actions inside, and the cts pragma line when it has
 one), the `.xml` of a visualization, task, device or any other object
@@ -409,7 +410,9 @@ the `--folder` of `cts visu add` and the other screen commands takes. It default
 `Application` (the shallowest); pass it explicitly when a project has several
 applications. `--parent .` is the project root, the top of `project-view/`:
 the POUs view, whose objects every application shares. A shared function is
-checked by tests in simulation (`cts guide tests`), not by a download.
+checked by tests in simulation (`cts guide tests`), not by a download. A
+method, action or property goes into its POU's file wherever that file is;
+`--parent` names the folder only when `<POU>.st` is in several.
 
 **Only the `.st` is written, and nothing else is needed.** `cts compare` names
 a `.st` object the IDE lacks as `added`, and `cts import` compares the files
