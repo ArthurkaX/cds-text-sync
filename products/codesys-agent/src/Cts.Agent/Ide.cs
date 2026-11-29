@@ -362,14 +362,15 @@ namespace Cts.Agent
             var guid = ParseObjectGuid(guidText);
             RefuseWhileOnline();
             RequirePermission("objects.settext");
-            var meta = ObjectMeta(ProjectHandle(), guid, "GetObjectToModify");
+            var handle = ProjectHandle();
+            var meta = ObjectMeta(handle, guid, "GetObjectToModify");
             var setObject = SetObjectMethod();
             try
             {
                 var obj = Prop(_metaObjectIface, meta, "Object");
                 // Resolve both parts before writing either, so a refused part leaves the object untouched.
-                var declaration = edit.HasDeclaration ? WritableText(obj, "Interface") : null;
-                var implementation = edit.HasImplementation ? WritableText(obj, "Implementation") : null;
+                var declaration = edit.HasDeclaration ? WritableText(obj, "Interface", () => NamePath(handle, guid)) : null;
+                var implementation = edit.HasImplementation ? WritableText(obj, "Implementation", () => NamePath(handle, guid)) : null;
                 if (declaration != null) SetText(declaration, "Interface", edit.Declaration);
                 if (implementation != null) SetText(implementation, "Implementation", edit.Implementation);
             }

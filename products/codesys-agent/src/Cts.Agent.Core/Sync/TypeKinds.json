@@ -28,6 +28,8 @@
     "task_call": ["6f9da924-d2e2-4467-9c9e-5e26bc1c1111"],
     "itf": ["6654496c-404d-479a-aad2-8551054e5f1e"],
     "itf_method": ["f89f7675-27f1-46b3-8abb-b7da8e774ffd"],
+    "abstract_method": ["62ebfd1c-d342-43e5-8efb-f22b6d8e4a04"],
+    "abstract_accessor": ["28747452-a93d-4b34-8d05-d2c6018edd7d"],
     "nvl_sender": ["ffb96994-3252-4467-8507-6a1883584989"],
     "nvl_receiver": ["ea9e7828-b80c-4ec7-9f68-52210f019623"],
     "param_list": ["f89f7675-27f3-455b-b98a-243e8673a5a8"],
@@ -68,7 +70,7 @@
     },
     {
       "kind": "method",
-      "kinds": ["method", "action", "property", "property_accessor", "itf_method"],
+      "kinds": ["method", "action", "property", "property_accessor", "itf_method", "abstract_method", "abstract_accessor"],
       "format": "st"
     },
     {

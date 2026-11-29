@@ -373,10 +373,10 @@ cts new property <POU>.<Name> [--type T] [--get-text T] [--set-text T]
 
 An interface holds only declarations: `cts new method I_X.M` writes the
 method's `VAR_INPUT` blocks without a body, `cts new property I_X.P --type T`
-the property without `GET`/`SET` (the export writes it so; `cts import` makes
-both accessors). Every function block that implements the interface needs
-each method and property of the same name, with bodies, or the build fails
-(C0087):
+the property with an empty `GET` and `SET` (`GET` / `END_GET`, no implementation
+marker; drop `SET` / `END_SET` for a read-only one). Every function block that
+implements the interface needs each method and property of the same name, with
+bodies, or the build fails (C0087):
 
 ```
 cts new interface I_Device

@@ -31,10 +31,13 @@ namespace Cts.Agent
             return docProp == null ? null : Value(docProp, part);
         }
 
-        static Tuple<PropertyInfo, object> WritableText(object obj, string partName)
+        static Tuple<PropertyInfo, object> WritableText(object obj, string partName, Func<string> path)
         {
             var partProp = FindProperty(obj.GetType(), partName);
             var part = partProp == null ? null : Value(partProp, obj);
+            // An abstract method and the Get/Set of an abstract or interface property hold a declaration only.
+            if (part == null && partName == "Implementation")
+                throw new ProtocolException(ErrorCodes.BadParams, path() + " has no implementation in the IDE (an abstract member, or an accessor of an abstract or interface property): its text is a declaration only, with no implementation marker");
             if (part == null)
                 throw new ProtocolException(ErrorCodes.BadParams, obj.GetType().Name + " has no " + partName + " part");
             var docProp = FindProperty(part.GetType(), "TextDocument");

@@ -2872,8 +2872,13 @@ namespace Cts.Agent.Tests
             Assert.Contains("PLC_Stabur/Plc Logic/Application/GVL_OnlyIde", ((IEnumerable<object>)result["to_disk"]).Cast<string>());
         }
 
-        [Fact]
-        public void SyncWritesAnIdeNewMethodIntoItsPouFile()
+        // A header may carry modifiers ("METHOD PRIVATE Run"); an abstract method
+        // made with the IDE's Abstract box is a type of its own with no body (#76).
+        [Theory]
+        [InlineData("METHOD LogIDEOnly", false)]
+        [InlineData("METHOD PRIVATE LogIDEOnly", false)]
+        [InlineData("METHOD ABSTRACT LogIDEOnly", true)]
+        public void SyncWritesAnIdeNewMethodIntoItsPouFile(string header, bool abstractType)
         {
             var view = ViewFolder.Of(_root);
             var existing = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application", "FB_Logger.st");
@@ -2885,7 +2890,15 @@ namespace Cts.Agent.Tests
             clone.Descendants().First(element => (string)element.Attribute("Name") == "Guid").Value = "33333333-3333-3333-3333-333333333333";
             clone.Descendants().First(element => (string)element.Attribute("Name") == "Name").Value = "LogIDEOnly";
             foreach (var text in clone.Descendants().Where(element => (string)element.Attribute("Name") == "TextBlobForSerialisation"))
-                text.Value = text.Value.Replace("LogADDLong", "LogIDEOnly");
+                text.Value = text.Value.Replace("METHOD LogADDLong", header).Replace("LogADDLong", "LogIDEOnly");
+            if (abstractType)
+            {
+                const string abstractMethod = "62ebfd1c-d342-43e5-8efb-f22b6d8e4a04";
+                clone.Descendants().First(element => (string)element.Attribute("Name") == "TypeGuid").Value = abstractMethod;
+                var body = clone.Descendants().First(element => (string)element.Attribute("Name") == "Object");
+                body.SetAttributeValue("Type", "{" + abstractMethod + "}");
+                body.Elements().Single(element => (string)element.Attribute("Name") == "Implementation").Remove();
+            }
             sourceMeta.Parent.Parent.Add(clone);
             var snapshotPath = Path.Combine(_root, "ide-new-method.xml");
             snapshot.Save(snapshotPath);
@@ -2898,13 +2911,44 @@ namespace Cts.Agent.Tests
                 throw new InvalidOperationException("unexpected agent call " + method);
             }, ideStamp: "session:changed"));
             var file = Path.Combine(view, relative.Replace('/', Path.DirectorySeparatorChar));
-            Assert.Contains("METHOD LogIDEOnly", File.ReadAllText(file));
+            Assert.Contains(header, File.ReadAllText(file));
             Assert.Equal(originalBytes, File.ReadAllBytes(file).Take(originalBytes.Length));
             // Laid out as the export joins blocks: one blank line before it, a newline after it.
             var added = File.ReadAllText(file).Substring(System.Text.Encoding.UTF8.GetString(originalBytes).Length);
-            Assert.StartsWith("\nMETHOD LogIDEOnly", added);
+            Assert.StartsWith("\n" + header, added);
             Assert.EndsWith("END_METHOD\n", added);
             Assert.Contains(methodPath, ((IEnumerable<object>)result["to_disk"]).Cast<string>());
+        }
+
+        // An accessor the IDE added to a property the file holds goes into that
+        // property, where the export writes it, not after the file's last block.
+        [Theory]
+        [InlineData("Get")]
+        [InlineData("Set")]
+        public void SyncWritesAnIdeNewAccessorIntoItsProperty(string accessor)
+        {
+            var view = ViewFolder.Of(_root);
+            var file = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application", "FB_Valve.st");
+            var exported = File.ReadAllText(file);
+            var snapshot = XDocument.Load(Path.Combine(Fixture, "snapshot.xml"));
+            snapshot.Descendants().First(element => (string)element.Attribute("Name") == "MetaObject"
+                && element.Elements().Any(child => (string)child.Attribute("Name") == "Name" && child.Value == accessor)
+                && element.Elements().Any(child => (string)child.Attribute("Name") == "ParentGuid" && child.Value == "86ef565f-8a12-49c4-af5a-19efc90edbeb"))
+                .Parent.Remove();
+            var before = Path.Combine(_root, "without-accessor.xml");
+            snapshot.Save(before);
+            File.Delete(StampPath());
+            Export((method, args) => { File.Copy(before, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
+            Assert.DoesNotContain(accessor.ToUpperInvariant() + "\n", File.ReadAllText(file));
+            var accessorPath = "PLC_Stabur/Plc Logic/Application/FB_Valve/P_Open/" + accessor;
+            var result = ImportCommand.Execute(SyncCall(null, (method, args) =>
+            {
+                if (method == "project.export") { File.Copy(Path.Combine(Fixture, "snapshot.xml"), Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); }
+                if (method == "project.tree") return Tree(accessorPath.Split('/'));
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }, ideStamp: "session:changed"));
+            Assert.Equal(exported, File.ReadAllText(file));
+            Assert.Contains(accessorPath, ((IEnumerable<object>)result["to_disk"]).Cast<string>());
         }
 
         [Fact]

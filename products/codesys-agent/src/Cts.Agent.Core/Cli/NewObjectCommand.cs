@@ -94,8 +94,8 @@ namespace Cts.Cli
                 var methodParts = Split(body);
                 content = kind == "method" ? "METHOD " + objectName + " : " + (ret.Length == 0 ? "BOOL" : ret) + (methodParts.Key.Length == 0 ? "" : "\n" + methodParts.Key) + (isInterface ? "\nEND_METHOD" : "\n" + StPragma.ImplementationMarker + (methodParts.Value.Length == 0 ? "" : "\n" + methodParts.Value) + "\nEND_METHOD")
                     : kind == "action" ? "ACTION " + objectName + ":" + (body.Length == 0 ? "" : "\n" + body.Trim('\n')) + "\nEND_ACTION"
-                    // An interface property's accessors have no text: the export writes none.
-                    : isInterface ? "PROPERTY " + objectName + " : " + (ret.Length == 0 ? "BOOL" : ret) + "\nEND_PROPERTY"
+                    // An interface property's accessors have no body: the export writes them as GET / END_GET.
+                    : isInterface ? "PROPERTY " + objectName + " : " + (ret.Length == 0 ? "BOOL" : ret) + "\nGET\nEND_GET\nSET\nEND_SET\nEND_PROPERTY"
                     : "PROPERTY " + objectName + " : " + (ret.Length == 0 ? "BOOL" : ret) + "\nGET\n" + StPragma.ImplementationMarker + (o.Text("get_text", "").Length == 0 ? "" : "\n" + o.Text("get_text", "").Trim('\n')) + "\nEND_GET\nSET\n" + StPragma.ImplementationMarker + (o.Text("set_text", "").Length == 0 ? "" : "\n" + o.Text("set_text", "").Trim('\n')) + "\nEND_SET\nEND_PROPERTY";
                 content = Aligned(content);
                 reportedBody = content;

@@ -278,7 +278,9 @@ namespace Cts.Sync
             line = first + 1; return string.Join("\n", lines.Skip(first).Take(last - first + 1));
         }
         static string Header(string[] lines, int first, int last) => Regex.Match(FirstCodeLine(lines, first, last), @"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE|METHOD|PROPERTY)\b", RegexOptions.IgnoreCase).Groups[1].Value.ToUpperInvariant();
-        static string HeaderName(string[] lines, int first, int last) => Regex.Match(FirstCodeLine(lines, first, last), @"^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE|METHOD|PROPERTY)(?:\s+(?:PUBLIC|PRIVATE|PROTECTED|INTERNAL|ABSTRACT|FINAL)\b)*\s+(\w+)", RegexOptions.IgnoreCase).Groups[1].Value;
+        static string HeaderName(string[] lines, int first, int last) => Regex.Match(FirstCodeLine(lines, first, last), @"^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|INTERFACE|METHOD|PROPERTY)" + Modifiers + @"\s+(\w+)", RegexOptions.IgnoreCase).Groups[1].Value;
+        // What may stand between a header's keyword and its name: "METHOD ABSTRACT Run".
+        internal const string Modifiers = @"(?:\s+(?:PUBLIC|PRIVATE|PROTECTED|INTERNAL|ABSTRACT|FINAL)\b)*";
         static string Keyword(string[] lines, int first, int last) => Regex.Match(FirstCodeLine(lines, first, last), @"^\s*(VAR_GLOBAL|TYPE)\b", RegexOptions.IgnoreCase).Groups[1].Value.ToUpperInvariant();
         static string FirstCodeLine(string[] code, int first, int last)
         {

@@ -149,7 +149,6 @@ namespace Cts.Sync
                     var csv = extractor == "alarm_items_csv" ? AlarmItemsCsv(node.Entry, AlarmMessages(model, node)?.Entry) : TextListCsv(node.Entry);
                     if (csv != null) Emit(target, ReplaceExtension(model.XmlPath(node), ".csv"), csv, result, node.Guid);
                 }
-                if (model.CollapsedParent(node) != null && options.Count == 0) continue;
                 var xmlPath = model.XmlPath(node);
                 var stamp = MetaTimestamp(node.Entry);
                 if (stamp.HasValue && Known(known, node.Guid, stamp.Value, xmlPath, target))
@@ -226,7 +225,7 @@ namespace Cts.Sync
             return false;
         }
         static readonly HashSet<string> MemberKinds = new HashSet<string>(StringComparer.Ordinal) { "METHOD", "PROPERTY", "ACTION", "GET", "SET" };
-        static readonly HashSet<string> MemberTypes = new HashSet<string>(StringComparer.Ordinal) { "method", "action", "property", "property_accessor", "itf_method" };
+        static readonly HashSet<string> MemberTypes = new HashSet<string>(StringComparer.Ordinal) { "method", "action", "property", "property_accessor", "itf_method", "abstract_method", "abstract_accessor" };
         static bool IsMember(string kind) { return MemberKinds.Contains(kind); }
         static bool IsMemberType(string kind) { return MemberTypes.Contains(kind); }
         static string PathKey(IEnumerable<string> parts) { return string.Join("/", parts); }
@@ -253,7 +252,7 @@ namespace Cts.Sync
         // X, TYPE X :, VAR_GLOBAL): one that reads empty is an object CODESYS
         // did not load, and writing it would empty its file.
         static readonly HashSet<string> Declares = new HashSet<string>(StringComparer.Ordinal)
-            { "pou", "dut", "gvl", "persistent_gvl", "task_local_gvl", "method", "itf_method", "property", "interface" };
+            { "pou", "dut", "gvl", "persistent_gvl", "task_local_gvl", "method", "itf_method", "abstract_method", "property", "interface" };
 
         static string Unread(IList<string> names)
         {
@@ -274,8 +273,8 @@ namespace Cts.Sync
             if (typeKind == "gvl" || typeKind == "persistent_gvl" || typeKind == "task_local_gvl") return "VAR_GLOBAL";
             if (typeKind == "dut") return "TYPE";
             if (typeKind == "action") return "ACTION";
-            if (typeKind == "property_accessor") return (name ?? "").ToUpperInvariant();
-            if (typeKind == "method" || typeKind == "itf_method") return "METHOD";
+            if (typeKind == "property_accessor" || typeKind == "abstract_accessor") return (name ?? "").ToUpperInvariant();
+            if (typeKind == "method" || typeKind == "itf_method" || typeKind == "abstract_method") return "METHOD";
             return "";
         }
         internal static string Join(TextPart owner, IEnumerable<TextPart> members)

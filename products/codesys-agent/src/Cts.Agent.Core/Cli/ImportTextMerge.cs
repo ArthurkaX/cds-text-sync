@@ -79,27 +79,66 @@ namespace Cts.Cli
 
         static bool IsStMember(string kind) => new[] { "METHOD", "ACTION", "PROPERTY", "GET", "SET" }.Contains(kind, StringComparer.OrdinalIgnoreCase);
 
+        // A member the IDE added, as its export writes it, into its POU's file: a
+        // method, an action or a property at the end, an accessor into the
+        // property the file holds, before its END_PROPERTY (a GET before a SET).
         static void AppendNewMember(ViewStamps stamps, string file, byte[] exported, StViewObject item)
         {
             var source = StText.Lf(new UTF8Encoding(false, true).GetString(exported).TrimStart('\uFEFF'));
             var lines = source.Split('\n');
-            var pathName = item.Path.Last();
-            var pattern = item.Kind == "GET" || item.Kind == "SET"
-                ? @"^\s*" + item.Kind + @"\s*$"
-                : @"^\s*" + item.Kind + @"\s+" + Regex.Escape(pathName) + @"\b";
-            var start = Array.FindIndex(lines, line => Regex.IsMatch(line, pattern, RegexOptions.IgnoreCase));
-            if (start < 0) throw new InvalidOperationException("cannot find exported " + item.Kind + " block for " + item.Key);
-            var endKeyword = StPragma.EndForKind(item.Kind);
-            var end = Array.FindIndex(lines, start, lines.Length - start, line => line.Trim().Equals(endKeyword, StringComparison.OrdinalIgnoreCase));
-            if (end < 0) throw new InvalidOperationException("cannot find " + endKeyword + " for " + item.Key);
+            var code = StText.Blank(source).Split('\n');
+            var accessor = item.Kind == "GET" || item.Kind == "SET";
+            int start, end;
+            if (accessor)
+            {
+                // Each property has its GET: the one looked for is in its own property's block.
+                var property = MemberBlock(code, "PROPERTY", item.Path[item.Path.Length - 2], item.Key);
+                start = Array.FindIndex(code, property.Key, property.Value - property.Key, line => line.Trim().Equals(item.Kind, StringComparison.OrdinalIgnoreCase));
+                if (start < 0) throw new InvalidOperationException("cannot find exported " + item.Kind + " block for " + item.Key);
+                end = Array.FindIndex(code, start, property.Value - start, line => line.Trim().Equals(StPragma.EndForKind(item.Kind), StringComparison.OrdinalIgnoreCase));
+                if (end < 0) throw new InvalidOperationException("cannot find " + StPragma.EndForKind(item.Kind) + " for " + item.Key);
+            }
+            else
+            {
+                var member = MemberBlock(code, item.Kind, item.Path.Last(), item.Key);
+                start = member.Key; end = member.Value;
+            }
+            // The cts pragma line above a member's header is its own.
+            if (!accessor && start > 0 && StPragma.Is(lines[start - 1])) start--;
             var block = string.Join("\n", lines.Skip(start).Take(end - start + 1));
             var original = File.ReadAllBytes(file);
-            var text = new UTF8Encoding(false, true).GetString(original).TrimStart('\uFEFF');
+            var text = new UTF8Encoding(false, true).GetString(original);
+            var bom = text.StartsWith("\uFEFF", StringComparison.Ordinal);
+            if (bom) text = text.Substring(1);
             var newline = text.Contains("\r\n") ? "\r\n" : text.Contains("\r") ? "\r" : "\n";
+            if (accessor)
+            {
+                var disk = StText.Lf(text).Split('\n').ToList();
+                var diskCode = StText.Blank(StText.Lf(text)).Split('\n');
+                var into = MemberBlock(diskCode, "PROPERTY", item.Path[item.Path.Length - 2], item.Key);
+                // GET before SET, as the export writes them.
+                var set = item.Kind == "GET" ? Array.FindIndex(diskCode, into.Key, into.Value - into.Key, line => line.Trim().Equals("SET", StringComparison.OrdinalIgnoreCase)) : -1;
+                disk.InsertRange(set >= 0 ? set : into.Value, block.Split('\n'));
+                stamps.Write(file, new UTF8Encoding(bom).GetBytes(string.Join(newline, disk)));
+                return;
+            }
             // As the export joins a file's blocks: one blank line between them, a newline at the end.
             var separator = text.EndsWith("\n", StringComparison.Ordinal) || text.EndsWith("\r", StringComparison.Ordinal) ? newline : newline + newline;
             var suffix = separator + block.Replace("\n", newline) + newline;
             stamps.Write(file, original.Concat(new UTF8Encoding(false).GetBytes(suffix)).ToArray());
+        }
+
+        // The first and the END line of the member block of *kind* named *name*
+        // in a file's lines with comments blanked.
+        static KeyValuePair<int, int> MemberBlock(string[] code, string kind, string name, string key)
+        {
+            var header = new Regex(@"^\s*" + kind + StViewReader.Modifiers + @"\s+" + Regex.Escape(name) + @"\b", RegexOptions.IgnoreCase);
+            var start = Array.FindIndex(code, line => header.IsMatch(line));
+            if (start < 0) throw new InvalidOperationException("cannot find the " + kind + " block for " + key);
+            var endKeyword = StPragma.EndForKind(kind);
+            var end = Array.FindIndex(code, start, code.Length - start, line => line.Trim().Equals(endKeyword, StringComparison.OrdinalIgnoreCase));
+            if (end < 0) throw new InvalidOperationException("cannot find " + endKeyword + " for " + key);
+            return new KeyValuePair<int, int>(start, end);
         }
 
         static void ReplaceObjectParts(string view, ViewStamps stamps, StViewObject oldItem, StViewObject newItem)

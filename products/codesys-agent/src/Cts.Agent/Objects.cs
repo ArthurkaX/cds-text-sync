@@ -272,7 +272,9 @@ namespace Cts.Agent
         }
 
         // The Get/Set children the property factory just made, their bodies written
-        // from `bodies`; the list carries each one's identity for the caller.
+        // from `bodies`; the list carries each one's identity for the caller. The
+        // factory makes both: one `bodies` does not name goes again (a read-only
+        // property has a Get alone), unless it names neither.
         List<object> WriteAccessors(int handle, Guid propertyGuid, IDictionary<string, string> bodies)
         {
             var accessors = new List<object>();
@@ -282,6 +284,7 @@ namespace Cts.Agent
                 var childMeta = ObjectMeta(handle, childGuid, "GetObjectToRead");
                 var name = NameOf(childMeta);
                 if (name != "Get" && name != "Set") continue;
+                if (bodies.Count > 0 && !bodies.ContainsKey(name)) { RemoveObject(handle, childGuid); continue; }
                 string body;
                 // An interface's accessors have no implementation to write.
                 if (bodies.TryGetValue(name, out body) && PartDocument(Prop(_metaObjectIface, childMeta, "Object"), "Implementation") != null)

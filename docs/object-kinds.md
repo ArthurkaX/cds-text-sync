@@ -50,7 +50,8 @@ text form). Status columns: `ok` proven live, `?` not checked yet, `no` fails.
 | TransitionObject | `a10c6218-cb94-436f-91c6-e1652575253d` | 0 | yes | st | ? | ? | ok |
 | InterfaceObject | `6654496c-404d-479a-aad2-8551054e5f1e` | 0 | yes | st | ok | ok (text) | ok |
 | InterfaceMethodObject | `f89f7675-27f1-46b3-8abb-b7da8e774ffd` | 0 | yes | st | ok | ? | ok |
-| AbstractPOUMethodObject | `62ebfd1c-d342-43e5-8efb-f22b6d8e4a04` | 0 | yes | st | ? | ? | ? |
+| AbstractPOUMethodObject | `62ebfd1c-d342-43e5-8efb-f22b6d8e4a04` | 0 | yes | st | ok | ok (declaration) | no (a POU method with ABSTRACT) |
+| Accessor of an abstract or interface property | `28747452-a93d-4b34-8d05-d2c6018edd7d` | 0 | yes | st | ok | ok (declaration) | ok (with property) |
 | POUObjectCheckFunction | `c3fc9989-e24b-4002-a2c7-827a0a2595f4` | 0 | yes | st | ? | ? | ? |
 | NVLObject | `722bc402-e00b-490a-8138-0a7d01b3426e` | 0 | yes | st | ? | ? | no (wizard) |
 | VarPersistentObject | `261bd6e6-249c-4232-bb6f-84c2fbeef430` | 0 | yes | st | ? | ? | ok |
@@ -82,6 +83,12 @@ decides whether the body can be text.
 | NWLImplementationObject (FBD/LD/IL networks) | `25e509de-33d4-4447-93f8-c9e4ea381c8b` | graphical (xml) |
 
 A POU with a graphical body keeps its declaration as text; the body stays xml.
+
+An abstract method made with the Add Method dialog's Abstract box, and the
+Get/Set of an abstract property or an interface property, have a declaration
+and no implementation part: on disk the member ends without the implementation
+marker (`GET` / `END_GET` for an accessor), and a body written for one is refused.
+A member of a type cts does not know is kept beside its POU as `Owner.Member.xml`.
 
 ## Object properties (meta `Properties`, outside the text)
 

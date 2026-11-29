@@ -493,6 +493,50 @@ namespace Cts.Agent.Tests
             Directory.Delete(root, true);
         }
 
+        // An abstract method made with the IDE's Add Method dialog, and the
+        // Get/Set of an abstract or interface property, are objects of types of
+        // their own with a declaration only (#76); a member of a type cts does
+        // not know is kept beside its POU, never dropped.
+        [Fact]
+        public void Abstract_members_are_text_and_a_member_of_an_unknown_type_is_kept_as_xml()
+        {
+            var fixture = Path.Combine(AppContext.BaseDirectory, "Golden", "ExportFixture");
+            var root = Path.Combine(Path.GetTempPath(), "cts-export-abstract-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                File.Copy(Path.Combine(fixture, "cds-text-sync.json"), Path.Combine(root, "cds-text-sync.json"));
+                var snapshot = XDocument.Load(Path.Combine(fixture, "snapshot.xml"), LoadOptions.PreserveWhitespace);
+                void Retype(string name, string type, string declaration)
+                {
+                    var meta = snapshot.Descendants().Single(e => (string)e.Attribute("Name") == "MetaObject"
+                        && e.Elements().Any(x => (string)x.Attribute("Name") == "Name" && x.Value == name));
+                    meta.Elements().Single(x => (string)x.Attribute("Name") == "TypeGuid").Value = type;
+                    var obj = meta.ElementsAfterSelf().Single(x => (string)x.Attribute("Name") == "Object");
+                    obj.SetAttributeValue("Type", "{" + type + "}");
+                    obj.Elements().SingleOrDefault(x => (string)x.Attribute("Name") == "Implementation")?.Remove();
+                    if (declaration != null)
+                        obj.Descendants().Single(x => (string)x.Attribute("Name") == "TextBlobForSerialisation").Value = declaration;
+                }
+                Retype("M_Toggle", "62ebfd1c-d342-43e5-8efb-f22b6d8e4a04", "METHOD ABSTRACT M_Toggle : BOOL");
+                Retype("Get", "28747452-a93d-4b34-8d05-d2c6018edd7d", "");
+                Retype("Set", "28747452-a93d-4b34-8d05-d2c6018edd7d", "");
+                Retype("A_Reset", "0e2c47d1-9b3f-4a56-8d21-5f7c9e1a3b64", null);
+                var path = Path.Combine(root, "snapshot.xml");
+                snapshot.Save(path, SaveOptions.DisableFormatting);
+
+                var files = new MemoryViewFiles();
+                ViewExport.WriteTo(path, root, null, files);
+
+                var folder = "PLC_Stabur/Plc Logic/Application/";
+                Assert.Equal("FUNCTION_BLOCK FB_Valve\nVAR\n\txOpen : BOOL;\nEND_VAR\nEND_FUNCTION_BLOCK\n\n"
+                    + "PROPERTY P_Open : BOOL\nGET\nEND_GET\nSET\nEND_SET\nEND_PROPERTY\n\n"
+                    + "METHOD ABSTRACT M_Toggle : BOOL\nEND_METHOD\n", Encoding.UTF8.GetString(files.Read(folder + "FB_Valve.st")));
+                Assert.Contains(folder + "FB_Valve.A_Reset.xml", files.Paths);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         [Fact]
         public void An_object_the_IDE_reads_empty_refuses_the_export_before_a_file_is_written()
         {

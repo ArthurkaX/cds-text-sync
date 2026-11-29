@@ -136,8 +136,8 @@ namespace Cts.Agent.Tests
                 Create(root, "method", "I_Dev.Read", "--return-type", "BOOL", "--text", "VAR_INPUT nAddr : INT; END_VAR");
                 var property = Create(root, "property", "I_Dev.Value", "--type", "INT");
                 Assert.Contains("cts new property FB.Value", (string)property["hint"]);
-                // The export's text of an interface property has no accessors.
-                Assert.Equal("INTERFACE I_Dev\nEND_INTERFACE\n\nMETHOD Read : BOOL\nVAR_INPUT\n\tnAddr : INT;\nEND_VAR\nEND_METHOD\n\nPROPERTY Value : INT\nEND_PROPERTY\n",
+                // An interface property's accessors have no body: GET / END_GET, as the export writes them.
+                Assert.Equal("INTERFACE I_Dev\nEND_INTERFACE\n\nMETHOD Read : BOOL\nVAR_INPUT\n\tnAddr : INT;\nEND_VAR\nEND_METHOD\n\nPROPERTY Value : INT\nGET\nEND_GET\nSET\nEND_SET\nEND_PROPERTY\n",
                     File.ReadAllText(Path.Combine(root, "project-view", "Application", "I_Dev.st")));
                 Create(root, "interface", "I_Dev2", "--extends", "I_Dev,I_Other");
                 Assert.Equal("INTERFACE I_Dev2 EXTENDS I_Dev, I_Other\nEND_INTERFACE\n", File.ReadAllText(Path.Combine(root, "project-view", "Application", "I_Dev2.st")));
