@@ -237,6 +237,11 @@ namespace Cts.Cli
             var byRule = (IDictionary<string, object>)summary["by_rule"];
             if (byRule.Count > 1)
                 answer.Detail("by rule: " + string.Join(", ", byRule.OrderByDescending(rule => JsonMap.Int(byRule, rule.Key)).ThenBy(rule => rule.Key, StringComparer.Ordinal).Select(rule => rule.Key + " " + rule.Value)));
+            // The analysis ran: the error is the policy's, and says so.
+            var failOn = Convert.ToString(data["fail_on"], CultureInfo.InvariantCulture);
+            var failing = Severity.All.Where(severity => Severity.Rank(severity) <= Severity.Rank(failOn)).Sum(severity => JsonMap.Int(bySeverity, severity));
+            if (JsonMap.Int(data, "exit_code") == 1 && failing > 0)
+                answer.Detail("exit 1: " + failing + " finding" + (failing == 1 ? " is " : "s are ") + failOn + " or worse, the policy's limit (--fail-on); the analysis itself ran");
             return Ended(answer, data);
         }
 

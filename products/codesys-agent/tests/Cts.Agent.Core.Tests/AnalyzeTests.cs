@@ -659,7 +659,7 @@ namespace Cts.Agent.Tests
                 Assert.True(output.StartsWith("error analyze findings=2 danger=0 suspicious=2 style=0 diagnostics=0 fail_on=suspicious"), output);
                 Assert.True(output.Contains("[CTS0001] suspicious  POUs/PRG_Main.st:9:1  commented-out code: n := 0;"), output);
                 Assert.Contains("[CTS0013] suspicious  POUs/PRG_Main.st:4:5  declared symbol 'nUnused'", output);
-                Assert.EndsWith("\nby rule: CTS0001 1, CTS0013 1\n", output);
+                Assert.EndsWith("\nby rule: CTS0001 1, CTS0013 1\nexit 1: 2 findings are suspicious or worse, the policy's limit (--fail-on); the analysis itself ran\n", output);
                 Assert.Contains("\"ruleId\": \"CTS0013\"", File.ReadAllText(sarif));
                 var (dangerOnly, danger, _) = CliTests.RunLocal("analyze", "--workspace", folder, "--severity", "danger");
                 Assert.Equal(0, dangerOnly);

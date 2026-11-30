@@ -204,6 +204,12 @@ namespace Cts.Agent.Tests
                 (code, _, var refused) = CliTests.RunLocal("diagram", "tasks", "GVL", "--moves", "--workspace", root);
                 Assert.Equal(1, code);
                 Assert.Contains("--moves takes no NAME and no --since", refused);
+
+                // The change made: nothing is drawn, and the project still has its two tasks.
+                Write("F_Reset.st", "FUNCTION F_Reset : BOOL\n// --- implementation ---\nF_Reset := TRUE;\n");
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.StartsWith("ok diagram-tasks tasks=2 shared=0 hazards=0", output);
             }
             finally { Directory.Delete(root, true); }
         }

@@ -14,6 +14,8 @@ namespace Cts.Agent
         public int ExitCode { get; private set; }
         public string Output { get; private set; }
         public string Error { get; private set; }
+        // The git command run: "read-tree", "checkout-index".
+        string _command;
 
         // Refused when git cannot be started (not installed, not on PATH).
 
@@ -26,7 +28,7 @@ namespace Cts.Agent
                     var error = process.StandardError.ReadToEndAsync();
                     var output = process.StandardOutput.ReadToEndAsync();
                     WaitForExit(process, args);
-                    return new GitRun { ExitCode = process.ExitCode, Output = output.Result, Error = error.Result };
+                    return new GitRun { ExitCode = process.ExitCode, Output = output.Result, Error = error.Result, _command = args.Split(' ')[0] };
                 }
             }
             catch (System.ComponentModel.Win32Exception) { throw Missing(); }
@@ -75,7 +77,15 @@ namespace Cts.Agent
             return info;
         }
 
-        // git's own words for a failure, on one line.
-        public string Message => string.Join(" ", (Error ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+        // git's own words for a failure, on one line; when git said nothing,
+        // which command stopped and how.
+        public string Message
+        {
+            get
+            {
+                var words = string.Join(" ", (Error ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+                return words.Length > 0 ? words : "git " + _command + " stopped with exit code " + ExitCode + " and said nothing";
+            }
+        }
     }
 }

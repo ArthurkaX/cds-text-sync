@@ -50,7 +50,7 @@ Pick the smallest change that makes one task the only writer:
 - **Make one task the owner.** Only the owner writes the variable. Another task that wants it changed sets a request flag that only it writes, and the owner acts on the flag and clears its own acknowledge. Two flags, one writer each.
 - **One instance per task.** An FB instance in a GVL that two tasks call becomes two instances, one in each task's program. Shared state goes through owned variables as above.
 - **Copy whole, then flip.** For a structure that one task writes and another reads, the writer fills one of two copies and then writes a single index naming the copy that is ready. The reader reads the index first, then that copy.
-- **A program in two tasks.** Remove it from one task's PouList, in its `.xml` under `Task Configuration`. `cts import` carries the task object.
+- **Move a program.** A program runs in the tasks whose PouList names it, in their `.xml` under `Task Configuration`. To move it, cut its `<Single ...>` entry (the one holding its name) out of one task's PouList and paste it into the other's. For a program in two tasks, remove one entry. `cts import` carries the task objects. A task left with no program runs nothing: leave it, or delete it in the IDE.
 
 When none of these fits, a lock (the semaphores of the SysSem library) serializes the access. A lock costs a wait in the fast task, so it is the last resort.
 
@@ -58,11 +58,12 @@ When none of these fits, a lock (the semaphores of the SysSem library) serialize
 
 ```
 cts diagram tasks --since HEAD          (the change against the last commit: fixed and new hazards)
+cts diagram tasks --since HEAD~1        (the same once the change is committed)
 cts analyze --changed                   (the rules on what changed)
 cts import --dry-run -> cts import -> cts build
 ```
 
-`--since` takes any commit, branch or tag. `--since main` on a branch shows what the whole branch did to the tasks. The work tree and git's index stay as they are. When the change is done, `cts diagram view` holds the Tasks tab for the engineer to look at.
+`--since` takes any commit, branch or tag: the version from before the change. `--since main` on a branch shows what the whole branch did to the tasks. The work tree and git's index stay as they are. When the change is done, `cts diagram view` holds the Tasks tab for the engineer to look at.
 
 ## What it does not see
 

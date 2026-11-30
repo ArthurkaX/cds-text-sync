@@ -60,7 +60,7 @@ namespace Cts.Agent
         {
             var branch = GitRun.In(folder, "symbolic-ref -q --short HEAD");
             var head = GitRun.In(folder, "rev-parse -q --verify HEAD");
-            if (head.ExitCode != 0 && head.Message.Length > 0 && !head.Message.Contains("Needed a single revision")) throw new InvalidOperationException(head.Message);
+            if (head.ExitCode != 0 && !string.IsNullOrWhiteSpace(head.Error) && !head.Message.Contains("Needed a single revision")) throw new InvalidOperationException(head.Message);
             return new Dictionary<string, object> { { "branch", branch.ExitCode == 0 ? branch.Output.Trim() : null }, { "commit", head.ExitCode == 0 ? head.Output.Trim() : null } };
         }
 

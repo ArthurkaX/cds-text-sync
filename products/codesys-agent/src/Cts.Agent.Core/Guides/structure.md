@@ -28,8 +28,8 @@ The limits are options of the rules (`limit`, `writers`, `few`, `many`), set in 
 
 ## 3. Make the change in the code
 
-- **Move the object.** When a block in one folder is used only by another folder, or knows that folder's machine, move its `.st` file into that folder. `cts import` carries the move within one application, and the object keeps its GUID.
-- **Hand it in.** When a common block reaches for another folder's global, make that global an input (or a `VAR_IN_OUT` for a structure). The caller passes it.
+- **Move the object.** When a block in one folder is used only by another folder, or knows that folder's machine, move its `.st` file into that folder. `cts import` moves the object in the IDE, within one application: it knows the object by its text, which left the old place and came to the new one, and the object keeps its identity. Move a file in an import of its own when its text changes a lot too.
+- **Hand it in.** When a common block reaches for another folder's global, make that global an input (or a `VAR_IN_OUT` for a structure). The caller passes it. Give the input a name of its own (`rFactor` for `GVL_Line.rGain`): an input named like a global hides it (CTS0070).
 - **One owner.** A global many POUs write gets one owner that writes it. The others write their own fault, request or command variable, and the owner combines them.
 - **Split the code.** Return early instead of wrapping everything in an IF. Turn nested conditions into a `CASE` over a step. Move each step into a method or an action with a name.
 
@@ -39,11 +39,12 @@ Each rule's `cts analyze explain CTSxxxx` shows a bad and a good example.
 
 ```
 cts diagram modules --since HEAD        (the change against the last commit: loops undone and new)
+cts diagram modules --since HEAD~1      (the same once the change is committed)
 cts analyze --changed                   (the rules on what changed)
 cts import --dry-run -> cts import -> cts build
 ```
 
-`--since` takes any commit, branch or tag. `--since main` on a branch shows what the whole branch did to the folders. The work tree and git's index stay as they are. `cts diagram view` holds the Folders tab for the engineer to look at.
+`--since` takes any commit, branch or tag: the version from before the change. `--since main` on a branch shows what the whole branch did to the folders. The work tree and git's index stay as they are. `cts diagram view` holds the Folders tab for the engineer to look at.
 
 ## What it does not see
 

@@ -141,16 +141,20 @@ namespace Cts.Analysis
         readonly Snapshot _snapshot;
         readonly ExecutionGraph _graph;
         readonly GlobalAccessIndex _globals;
+        // The globals each unit reaches, worked out once for the project and
+        // every move tried on it: only which tasks run a unit changes.
+        readonly Dictionary<Unit, List<GlobalAccess>> _accesses;
         List<SharedGlobal> _shared;
         List<TaskHazard> _hazards;
 
-        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals) : this(snapshot, graph, globals, Read(snapshot.Root)) { }
+        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals) : this(snapshot, graph, globals, new Dictionary<Unit, List<GlobalAccess>>(), Read(snapshot.Root)) { }
 
-        TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals, List<PlcTask> tasks)
+        TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals, Dictionary<Unit, List<GlobalAccess>> accesses, List<PlcTask> tasks)
         {
             _snapshot = snapshot;
             _graph = graph;
             _globals = globals;
+            _accesses = accesses;
             Tasks = tasks;
             foreach (var task in Tasks)
             {
@@ -186,7 +190,7 @@ namespace Cts.Analysis
                 to.Away.Remove(key);
                 to.Moved.Add(key);
             }
-            return new TaskAccess(_snapshot, _graph, _globals, tasks);
+            return new TaskAccess(_snapshot, _graph, _globals, _accesses, tasks);
         }
 
         // Each move of code that makes a hazard, from one task of the hazard to
@@ -307,7 +311,8 @@ namespace Cts.Analysis
             {
                 var running = Running(unit);
                 if (running.Count == 0) continue;
-                foreach (var access in _globals.AccessesFor(unit))
+                if (!_accesses.TryGetValue(unit, out var accesses)) _accesses[unit] = accesses = _globals.AccessesFor(unit);
+                foreach (var access in accesses)
                 {
                     var key = access.Global.Id + "\n" + access.Member.Name;
                     if (!byKey.TryGetValue(key, out var global))
@@ -345,6 +350,9 @@ namespace Cts.Analysis
         // The task named *name*, in *application* or, null, in any.
         internal PlcTask Task(string application, string name) => Tasks.FirstOrDefault(task =>
             task.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (application == null || task.Application.Equals(application, StringComparison.OrdinalIgnoreCase)));
+
+        // How many tasks the view's task configuration has, whatever they share.
+        internal int Count => Tasks.Count;
 
         // The tasks that run unit.
         internal List<PlcTask> Running(Unit unit) => Tasks.Where(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName))).ToList();

@@ -128,7 +128,7 @@ namespace Cts.Docs
 
             var data = new Dictionary<string, object>
             {
-                ["tasks"] = used.Count(key => now.Task(tasks[key].Application, tasks[key].Name) != null),
+                ["tasks"] = now.Count,
                 ["shared"] = drawn.Nodes.Count,
                 ["hazards"] = drawn.Hazards.Count,
                 ["mermaid"] = edges.Count > 0 ? string.Join("\n", lines) : "",
