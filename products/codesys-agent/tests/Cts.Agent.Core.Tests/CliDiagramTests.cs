@@ -245,7 +245,7 @@ namespace Cts.Agent.Tests
                 Write("Common/F_Limit.st", "FUNCTION F_Limit : REAL\nVAR_INPUT\n    rIn : REAL;\nEND_VAR\n// --- implementation ---\nF_Limit := rIn;\n");
                 var (code, output, _) = CliTests.RunLocal("diagram", "modules", "--workspace", root);
                 Assert.True(code == 0, output);
-                Assert.Contains("ok diagram-modules folders=3 links=3 loops=1", output);
+                Assert.Contains("ok diagram-modules folders=2 links=3 loops=1", output);
                 Assert.Contains("loop: 'Common' and 'Conveyor' use each other (1 and 2 references)", output);
                 Assert.Contains("    n1[[\"Application<br>1 object\"]]", output);
                 Assert.Contains("    n2[/\"Common<br>2 objects\"/]", output);
@@ -256,11 +256,12 @@ namespace Cts.Agent.Tests
                 Assert.Contains("    linkStyle 1,2 stroke:#c62828", output);
                 (_, output, _) = CliTests.RunLocal("diagram", "modules", "common", "--workspace", root);
                 Assert.Contains("ok diagram-modules folders=1 objects=2 links=3 loops=1", output);
-                Assert.Contains("    subgraph n1[\"Common\"]", output);
-                Assert.Contains("        n3[\"F_Scale\"]", output);
+                // Conveyor uses Common's objects from the left and is used by them on the right.
+                Assert.Contains("    n1[/\"Conveyor<br>2 objects\"/]\n    subgraph n2[\"Common\"]", output);
+                Assert.Contains("        n4[\"F_Scale\"]\n    end\n    n5[/\"Conveyor<br>2 objects\"/]", output);
                 // Only the one reference that closes the loop is red.
-                Assert.Contains("    n3 -->|\"globals 1\"| n4", output);
-                Assert.Contains("    n4 -->|\"calls 1\"| n3", output);
+                Assert.Contains("    n4 -->|\"globals 1\"| n5", output);
+                Assert.Contains("    n1 -->|\"calls 1\"| n4", output);
                 Assert.Contains("    linkStyle 0 stroke:#c62828", output);
 
                 Git(root, "init -q");
@@ -270,7 +271,7 @@ namespace Cts.Agent.Tests
                 Write("Common/F_Scale.st", "FUNCTION F_Scale : REAL\nVAR_INPUT\n    nRaw : INT;\n    rGain : REAL;\nEND_VAR\n// --- implementation ---\nF_Scale := INT_TO_REAL(nRaw) * rGain;\n");
                 (code, output, _) = CliTests.RunLocal("diagram", "modules", "--since", "HEAD", "--workspace", root);
                 Assert.True(code == 0, output);
-                Assert.Contains("ok diagram-modules folders=3 links=2 loops=0 since=HEAD loops_before=1", output);
+                Assert.Contains("ok diagram-modules folders=2 links=2 loops=0 since=HEAD loops_before=1", output);
                 Assert.Contains("fixed: 'Common' and 'Conveyor' use each other (1 and 2 references)", output);
                 Assert.Contains("    n2 -.->|\"was globals 1\"| n3", output);
                 Assert.Contains("    linkStyle 1 stroke:#9e9e9e", output);

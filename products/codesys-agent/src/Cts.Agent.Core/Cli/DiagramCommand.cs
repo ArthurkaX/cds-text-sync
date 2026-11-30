@@ -92,14 +92,14 @@ namespace Cts.Cli
             new CliCommand
             {
                 Name = "diagram", Sub = "modules", Arguments = "[FOLDER]", ArgumentLimit = 1,
-                ArgumentHelp = "A folder: its objects and the folders each uses or is used by",
+                ArgumentHelp = "A folder: its objects, the folders that use them and those they use",
                 Summary = "Draw which folders of the project use which as a mermaid flowchart, and how that changed since a commit (offline)",
                 Description = "A mermaid flowchart of the sync folder's project: a node per folder right below its application (with all its "
                     + "subfolders) and one for the application itself, a line from a folder whose code refers to another's objects saying how "
                     + "many calls, globals and types it uses there, each counted once per object that uses it. Two folders that use each other "
                     + "are red and counted as loops (a global list's variable of another folder's type ties nothing); CTS0107 reports the few "
-                    + "references that close a lopsided one. FOLDER draws that folder's objects and the folders each uses or is used by, so the "
-                    + "references to cut show one by one. --since REF draws the version of a commit, branch or tag in the same picture: what is "
+                    + "references that close a lopsided one. FOLDER draws that folder's objects, the folders that use them on the left and those "
+                    + "they use on the right (a folder both ways is on both sides), so the references to cut show one by one. --since REF draws the version of a commit, branch or tag in the same picture: what is "
                     + "gone dotted and grey, what is new thick, the counts as they were, and lists the loops undone and the new ones; the work "
                     + "tree and git's index stay as they are. Needs no IDE.",
                 Options = new[]

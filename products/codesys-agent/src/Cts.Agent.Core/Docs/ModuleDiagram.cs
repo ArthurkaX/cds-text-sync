@@ -10,8 +10,9 @@ namespace Cts.Docs
     // application for what lies in it), a line from the folder whose code
     // refers to another's objects, saying how many calls, globals and types.
     // Two folders that use each other are red. One folder named: its objects
-    // and the folders each uses or is used by, red the few references that
-    // close a loop. Given an earlier version too,
+    // in the middle, the folders that use them on the left, those they use
+    // on the right (a folder both ways is on both sides), red the few
+    // references that close a loop. Given an earlier version too,
     // the drawing is both: what is gone dotted and grey, what is new thick,
     // the counts as they were, and the loops undone and the new ones listed.
     internal static class ModuleDiagram
@@ -33,6 +34,8 @@ namespace Cts.Docs
             internal readonly Dictionary<string, Edge> Edges = new Dictionary<string, Edge>(StringComparer.Ordinal);
             // Each loop by its two folders: how it reads.
             internal readonly Dictionary<string, string> Loops = new Dictionary<string, string>(StringComparer.Ordinal);
+            // The folders drawn, by path: one folder can be two nodes.
+            internal readonly HashSet<string> Folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
         // The folders of the project *now*; with *name* (a folder) that
@@ -74,13 +77,14 @@ namespace Cts.Docs
                 if (applications.Count > 1) lines.Add("    subgraph " + Id("app " + application) + "[\"" + Quote(ProjectStructure.Name(application)) + "\"]");
                 var mine = nodes.Where(key => Application(key) == application).ToList();
                 var objects = mine.Where(key => Shape(key) == "object").ToList();
+                foreach (var key in mine.Where(key => key.StartsWith("folder|in|", StringComparison.Ordinal))) Node(key, indent);
                 if (objects.Count > 0)
                 {
                     lines.Add(indent + "subgraph " + Id("folder " + folder) + "[\"" + Quote(ProjectStructure.Name(folder)) + "\"]");
                     foreach (var key in objects) Node(key, indent + "    ");
                     lines.Add(indent + "end");
                 }
-                foreach (var key in mine.Where(key => Shape(key) != "object")) Node(key, indent);
+                foreach (var key in mine.Where(key => Shape(key) != "object" && !key.StartsWith("folder|in|", StringComparison.Ordinal))) Node(key, indent);
                 if (applications.Count > 1) lines.Add("    end");
             }
             var red = new List<int>();
@@ -111,7 +115,7 @@ namespace Cts.Docs
 
             var data = new Dictionary<string, object>
             {
-                ["folders"] = drawn.Labels.Count(pair => drawn.Shapes[pair.Key] != "object"),
+                ["folders"] = folder == null ? now.Folders().Count(pair => !now.IsApplication(pair.Key)) : drawn.Folders.Count,
                 ["links"] = drawn.Edges.Count,
                 ["loops"] = drawn.Loops.Count,
                 ["loop"] = drawn.Loops.Values.Select(each => (object)each).ToList(),
@@ -164,12 +168,15 @@ namespace Cts.Docs
             foreach (var loop in loops.Where(loop => folder == null || loop.Few == folder || loop.Many == folder))
                 version.Loops[loop.Key] = "'" + ProjectStructure.Name(loop.Few) + "' and '" + ProjectStructure.Name(loop.Many) + "' use each other ("
                     + ProjectStructure.Distinct(loop.Back) + " and " + ProjectStructure.Distinct(loop.Forth) + " references)";
-            string FolderNode(string path)
+            // *side* "in" or "out" with a folder named, so that each neighbour
+            // has a node left and one right and the lines all run one way.
+            string FolderNode(string path, string side)
             {
-                var key = "folder|" + path.ToLowerInvariant();
+                var key = "folder|" + side + "|" + path.ToLowerInvariant();
+                var application = structure.IsApplication(path);
+                if (!application) version.Folders.Add(path);
                 if (!version.Labels.ContainsKey(key))
                 {
-                    var application = structure.IsApplication(path);
                     version.Labels[key] = ProjectStructure.Name(path) + (sizes.TryGetValue(path, out var count) ? "<br>" + count + (count == 1 ? " object" : " objects") : "");
                     version.Shapes[key] = application ? "application" : "folder";
                     version.Applications[key] = structure.ApplicationOf(path);
@@ -192,19 +199,19 @@ namespace Cts.Docs
                 bool loop;
                 if (folder == null)
                 {
-                    start = FolderNode(from);
-                    end = FolderNode(to);
+                    start = FolderNode(from, "");
+                    end = FolderNode(to, "");
                     loop = pairs.Contains(from + "\n" + to);
                 }
                 else if (from == folder)
                 {
                     start = ObjectNode(reference.Holder, from);
-                    end = FolderNode(to);
+                    end = FolderNode(to, "out");
                     loop = back.Contains(reference.Key);
                 }
                 else if (to == folder)
                 {
-                    start = FolderNode(from);
+                    start = FolderNode(from, "in");
                     end = ObjectNode(reference.Target, to);
                     loop = back.Contains(reference.Key);
                 }
