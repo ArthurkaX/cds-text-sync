@@ -29,7 +29,7 @@ namespace Cts.Analysis
         readonly Dictionary<string, IDictionary<string, object>> _rules = new Dictionary<string, IDictionary<string, object>>();
         readonly List<Tuple<Regex, bool, HashSet<string>>> _scopes = new List<Tuple<Regex, bool, HashSet<string>>>();
 
-        internal static AnalyzeConfig Load(string syncFolder)
+        internal static AnalyzeConfig Load(string syncFolder, ICollection<string> ruleIds)
         {
             var config = new AnalyzeConfig();
             var path = Path.Combine(syncFolder, "cds-text-sync.json");
@@ -56,7 +56,7 @@ namespace Cts.Analysis
                 {
                     var id = entry.Key.Trim().ToUpperInvariant();
                     if (!RuleId.IsMatch(id)) throw new AnalyzeException("analyze.rules." + entry.Key + " is not a rule id");
-                    if (RuleCatalog.All.All(rule => rule.Id != id)) throw new AnalyzeException("analyze.rules names an unknown rule: " + id);
+                    if (!ruleIds.Contains(id)) throw new AnalyzeException("analyze.rules names an unknown rule: " + id);
                     if (!(entry.Value is IDictionary<string, object> rule)) throw new AnalyzeException("analyze.rules." + id + " must be an object");
                     if (rule.TryGetValue("severity", out var severity) && !Severity.IsValid(Convert.ToString(severity, CultureInfo.InvariantCulture).Trim().ToLowerInvariant()))
                         throw new AnalyzeException("analyze.rules." + id + ".severity must be one of danger|suspicious|style");

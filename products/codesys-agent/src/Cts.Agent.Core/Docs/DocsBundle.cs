@@ -183,7 +183,7 @@ namespace Cts.Docs
         static string Fingerprint(string view, List<LibraryEntry> entries)
         {
             var lines = new List<string>();
-            foreach (var task in ProjectDocs.TaskRoots(view))
+            foreach (var task in TaskAccess.Roots(view))
                 lines.Add("task\t" + task.Key + "\t" + string.Join(",", task.Value));
             foreach (var path in Directory.EnumerateFiles(view, "*.st", SearchOption.AllDirectories))
             {

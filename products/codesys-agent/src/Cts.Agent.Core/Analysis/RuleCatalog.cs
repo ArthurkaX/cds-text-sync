@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Cts.Analysis.Rules;
 
 namespace Cts.Analysis
@@ -6,6 +7,9 @@ namespace Cts.Analysis
     // Every rule cts analyze knows, in id order.
     internal static class RuleCatalog
     {
+        // Their ids, what analyze.rules in the config may name.
+        internal static ICollection<string> Ids => new HashSet<string>(All.Select(rule => rule.Id));
+
         internal static readonly IList<Rule> All = new Rule[]
         {
             new CTS0001(),
@@ -103,6 +107,9 @@ namespace Cts.Analysis
             new CTS0099(),
             new CTS0100(),
             new CTS0101(),
+            new CTS0102(),
+            new CTS0103(),
+            new CTS0104(),
         };
     }
 }

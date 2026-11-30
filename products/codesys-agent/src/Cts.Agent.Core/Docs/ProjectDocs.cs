@@ -4,8 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Xml;
-using System.Xml.Linq;
 using Cts.Agent;
 using Cts.Analysis;
 
@@ -265,19 +263,9 @@ namespace Cts.Docs
                 var caller = Symbol(outside.Key);
                 if (caller != null) caller.Calls.UnionWith(outside.Value.Select(library));
             }
-            foreach (var task in TaskRoots(snapshot.Root))
-            {
-                var queue = new Queue<string>(task.Value.Select(graph.Resolve).Where(root => root != null));
-                var seen = new HashSet<string>();
-                while (queue.Count > 0)
-                {
-                    var current = queue.Dequeue();
-                    if (!seen.Add(current)) continue;
-                    Symbol(current)?.Tasks.Add(task.Key);
-                    if (graph.Calls.TryGetValue(current, out var callees)) foreach (var callee in callees) queue.Enqueue(callee);
-                }
-            }
             var globals = new GlobalAccessIndex(snapshot);
+            foreach (var task in new TaskAccess(snapshot, graph, globals).Tasks)
+                foreach (var reached in task.Reached) Symbol(reached)?.Tasks.Add(task.Name);
             foreach (var unit in snapshot.Units)
             {
                 var symbol = Symbol(unit.QualifiedName);
@@ -289,28 +277,6 @@ namespace Cts.Docs
                     if (list != null && list != symbol) (access.Write ? list.WrittenBy : list.ReadBy).Add(symbol.Name);
                 }
             }
-        }
-
-        // Each task (its file's name) with the programs it calls, from the
-        // task configuration's XML (PouList).
-        internal static Dictionary<string, List<string>> TaskRoots(string view)
-        {
-            var tasks = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            foreach (var path in Directory.EnumerateFiles(view, "*.xml", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.Ordinal))
-            {
-                try
-                {
-                    if (!File.ReadAllText(path).Contains("\"PouList\"")) continue;
-                    var names = XDocument.Load(path).Descendants().Where(element => (string)element.Attribute("Name") == "PouList")
-                        .SelectMany(list => list.Descendants().Where(element => (string)element.Attribute("Name") == "Name").Select(element => element.Value.Trim()))
-                        .Where(name => name.Length > 0).ToList();
-                    if (names.Count > 0) tasks[System.IO.Path.GetFileNameWithoutExtension(path)] = names;
-                }
-                catch (Exception error) when (error is XmlException || error is IOException || error is UnauthorizedAccessException)
-                {
-                }
-            }
-            return tasks;
         }
 
         // A function block or structure inherits its base's variables and

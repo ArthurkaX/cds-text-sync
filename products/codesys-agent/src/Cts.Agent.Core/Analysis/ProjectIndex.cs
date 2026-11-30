@@ -69,14 +69,14 @@ namespace Cts.Analysis
                 }
         }
 
-        Tuple<Unit, VarMember> Resolve(string[] parts, HashSet<string> locals)
+        // The global a path starts with: GVL.x(.member), else a bare x(.member).
+        Tuple<Unit, VarMember> Resolve(string[] parts, HashSet<string> locals, out bool qualified)
         {
-            if (parts.Length == 1)
-                return locals.Contains(parts[0]) || _ambiguous.Contains(parts[0]) ? null : _bare.TryGetValue(parts[0], out var bare) ? bare : null;
+            qualified = false;
             if (locals.Contains(parts[0])) return null;
             for (var count = parts.Length; count > 1; count--)
-                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) return found;
-            return null;
+                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) { qualified = true; return found; }
+            return _ambiguous.Contains(parts[0]) ? null : _bare.TryGetValue(parts[0], out var bare) ? bare : null;
         }
 
         // Every global variable a bare name reaches, a name two GVLs declare
@@ -95,14 +95,14 @@ namespace Cts.Analysis
             foreach (Match match in PathName.Matches(section.Text))
             {
                 var parts = match.Groups["path"].Value.Split('.').Select(part => part.Trim()).ToArray();
-                var resolved = Resolve(parts, locals);
+                var resolved = Resolve(parts, locals, out var qualified);
                 if (resolved == null) continue;
                 found.Add(new GlobalAccess
                 {
                     Unit = unit, Global = resolved.Item1, Member = resolved.Item2, Target = string.Join(".", parts),
                     Write = StBlocks.AssignsAt(section.Text, match.Index + match.Length),
                     Offset = section.At(match.Index), EndOffset = section.At(match.Index + match.Length),
-                    Confidence = parts.Length > 1 ? "high" : "medium",
+                    Confidence = qualified ? "high" : "medium",
                 });
             }
             return found;

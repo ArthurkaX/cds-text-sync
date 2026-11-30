@@ -79,7 +79,7 @@ namespace Cts.Agent.Tests
         public void The_runner_names_each_rule_as_it_starts()
         {
             var snapshot = Snapshot.Build(".", new Dictionary<string, string> { ["Main.st"] = "PROGRAM Main\nVAR\n    x : INT;\nEND_VAR\nx := x + 1;\n" });
-            var config = AnalyzeConfig.Load(Path.GetTempPath());
+            var config = AnalyzeConfig.Load(Path.GetTempPath(), RuleCatalog.Ids);
             var steps = new List<Tuple<int, int, string>>();
             Runner.Run(snapshot, config, Runner.Select(config, null), (number, count, rule) => steps.Add(Tuple.Create(number, count, rule)));
             Assert.NotEmpty(steps);
@@ -164,6 +164,44 @@ namespace Cts.Agent.Tests
             Assert.Empty(Messages(false));
         }
 
+        [Fact]
+        public void A_task_object_names_its_programs_rhythm_and_application()
+        {
+            var file = Path.Combine(AppContext.BaseDirectory, "Golden", "ExportFixture", "expected", "PLC_Stabur", "Plc Logic", "Application", "Task Configuration", "Task.xml");
+            var task = TaskAccess.Parse(File.ReadAllText(file), "PLC_Stabur/Plc Logic/Application/Task Configuration/Task.xml");
+            Assert.Equal("Task (cyclic 200 ms, priority 1)", task.Describe());
+            Assert.Equal("PLC_Stabur/PLC Logic/Application", task.Application);
+            Assert.Equal(new[] { "MAIN" }, task.Programs);
+        }
+
+        [Fact]
+        public void A_task_reaches_through_blocks_and_methods_and_shares_only_within_its_application()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["Fast.st"] = "PROGRAM Fast\nVAR\n    fbLog : FB_Log;\nEND_VAR\nIMPLEMENTATION\nfbLog.Save();\n",
+                ["Slow.st"] = "PROGRAM Slow\nIMPLEMENTATION\nGVL.nCount := 0;\n",
+                ["Other.st"] = "PROGRAM Other\nIMPLEMENTATION\nGVL.nCount := 1;\n",
+                ["FB_Log.st"] = "FUNCTION_BLOCK FB_Log\nVAR\nEND_VAR\nIMPLEMENTATION\n",
+                ["FB_Log.Save.st"] = "METHOD Save\nIMPLEMENTATION\nGVL.nCount := GVL.nCount + 1;\n",
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n",
+            };
+            var root = Path.Combine(Path.GetTempPath(), "cts-tasks-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                WriteTask(root, "TaskFast", 1, new[] { "Fast" });
+                WriteTask(root, "TaskSlow", 2, new[] { "Slow" });
+                // Another application's task never preempts these.
+                WriteTask(root, "TaskOther", 1, new[] { "Other" }, "Second");
+                var rule = RuleCatalog.All.Single(r => r.Id == "CTS0102");
+                var context = new RuleContext(Snapshot.Build(root, files).Built(), new AnalyzeConfig()) { Active = rule };
+                Assert.Equal(new[] { "fast", "fb_log.save" }, context.Tasks.Tasks.Single(task => task.Name == "TaskFast").Reached.OrderBy(n => n, StringComparer.Ordinal));
+                Assert.Equal("'GVL.nCount' is written by 2 tasks: 'TaskFast' (FB_Log.Save) and 'TaskSlow' (Slow); a task that interrupts another's update loses or mixes the values",
+                    rule.Check(context).Single().Message);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         [Theory]
         [InlineData("<v>GVL.fbPump.xOut</v>", "GVL|fbPump|xOut")]
         [InlineData("x . y[1] . z", "x|y|z")]
@@ -202,13 +240,14 @@ namespace Cts.Agent.Tests
             Assert.Equal(RuleCatalog.All.Select(rule => rule.Id).OrderBy(id => id, StringComparer.Ordinal), RuleCatalog.All.Select(rule => rule.Id));
         }
 
-        static readonly Regex TopLevel = new Regex(@"^\s*(?:\{attribute[^}]*\}\s*)*(?:PROGRAM\b|FUNCTION_BLOCK\b|FUNCTION\b|METHOD\b|INTERFACE\b|VAR_GLOBAL\b)", RegexOptions.IgnoreCase | RegexOptions.Multiline);
-        static readonly Regex Header = new Regex(@"^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|METHOD|INTERFACE)\s+([A-Za-z_]\w*)\b", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        static readonly Regex TopLevel = new Regex(@"^\s*(?:\{attribute[^}]*\}\s*)*(?:PROGRAM\b|FUNCTION_BLOCK\b|FUNCTION\b|METHOD\b|INTERFACE\b|VAR_GLOBAL\b|TYPE\b)", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        static readonly Regex Header = new Regex(@"^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|METHOD|INTERFACE|TYPE)\s+([A-Za-z_]\w*)\b", RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
         // The example as a project: each top-level object its own file, a
         // body alone wrapped in a PROGRAM, plus what its marks declare
         // (// cts:owner FB, // cts:fb FB [extends BASE], // cts:method FB: M, // cts:interface I,
-        // cts:function F, // cts:gvl G: name [TYPE]).
+        // cts:function F, // cts:gvl G: name [TYPE], // cts:task T: PROGRAM[, PROGRAM]
+        // in the order of priority).
         static List<Finding> Snippet(Rule rule, string text)
         {
             var starts = TopLevel.Matches(text).Cast<Match>().Select(m => m.Index).ToList();
@@ -240,12 +279,40 @@ namespace Cts.Agent.Tests
                 files[m.Groups[1].Value + ".st"] = "FUNCTION " + m.Groups[1].Value + " : BOOL\nIMPLEMENTATION\n" + m.Groups[1].Value + " := TRUE;\n";
             foreach (var gvl in Regex.Matches(text, @"//\s*cts:gvl\s+([^:]+):\s*(\S+)(?:[ \t]+([^\s]+))?", RegexOptions.IgnoreCase).Cast<Match>().GroupBy(m => m.Groups[1].Value.Trim()))
                 files[gvl.Key + ".st"] = "VAR_GLOBAL\n" + string.Join("\n", gvl.Select(m => "    " + m.Groups[2].Value + " : " + (m.Groups[3].Success ? m.Groups[3].Value : "INT") + ";")) + "\nEND_VAR\n";
-            var snapshot = Snapshot.Build(".", files);
-            foreach (var unit in snapshot.Units) if (lineBases.TryGetValue(unit.SourcePath, out var lineBase)) unit.LineBase = lineBase;
-            var candidates = snapshot.Units.Where(unit => lineBases.ContainsKey(unit.SourcePath)).ToList();
-            var target = candidates.FirstOrDefault(unit => Kinds.IsCallable(unit.Kind)) ?? candidates.First();
-            var context = new RuleContext(snapshot, new AnalyzeConfig()) { Active = rule };
-            return (rule.PerUnit ? rule.Check(target, context) : rule.Check(context)).ToList();
+            var tasks = Regex.Matches(text, @"//\s*cts:task\s+([^:]+):\s*([^\n]+)", RegexOptions.IgnoreCase).Cast<Match>().ToList();
+            var root = tasks.Count == 0 ? "." : Path.Combine(Path.GetTempPath(), "cts-snippet-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                for (var index = 0; index < tasks.Count; index++)
+                    WriteTask(root, tasks[index].Groups[1].Value.Trim(), index + 1, tasks[index].Groups[2].Value.Split(',').Select(name => name.Trim()).ToArray());
+                var snapshot = Snapshot.Build(root, files);
+                foreach (var unit in snapshot.Units) if (lineBases.TryGetValue(unit.SourcePath, out var lineBase)) unit.LineBase = lineBase;
+                var candidates = snapshot.Units.Where(unit => lineBases.ContainsKey(unit.SourcePath)).ToList();
+                var target = candidates.FirstOrDefault(unit => Kinds.IsCallable(unit.Kind)) ?? candidates.First();
+                var context = new RuleContext(snapshot, new AnalyzeConfig()) { Active = rule };
+                return (rule.PerUnit ? rule.Check(target, context) : rule.Check(context)).ToList();
+            }
+            finally { if (tasks.Count > 0) Directory.Delete(root, true); }
+        }
+
+        // A task object's XML file as the export writes it, under
+        // Device/PLC Logic/application/Task Configuration.
+        static void WriteTask(string root, string name, int priority, string[] programs, string application = "Application")
+        {
+            var folder = Path.Combine(root, "Device", "PLC Logic", application, "Task Configuration");
+            Directory.CreateDirectory(folder);
+            var pous = string.Concat(programs.Select(program =>
+                "<Single Type=\"{f194d1ef-7376-42ce-a729-4a5485a97a46}\" Method=\"IArchivable\"><Single Name=\"Name\" Type=\"string\">" + program + "</Single><Single Name=\"Comment\" Type=\"string\" /></Single>"));
+            File.WriteAllText(Path.Combine(folder, name + ".xml"),
+                "<?xml version='1.0' encoding='utf-8'?>\n<Single Type=\"{6198ad31-4b98-445c-927f-3258a0e82fe3}\" Method=\"IArchivable\">"
+                + "<Single Name=\"MetaObject\" Type=\"{81297157-7ec9-45ce-845e-84cab2b88ade}\" Method=\"IArchivable\"><Single Name=\"Name\" Type=\"string\">" + name + "</Single>"
+                + "<Single Name=\"TypeGuid\" Type=\"System.Guid\">98a2708a-9b18-4f31-82ed-a1465b24fa2d</Single></Single>"
+                + "<Single Name=\"Object\" Type=\"{98a2708a-9b18-4f31-82ed-a1465b24fa2d}\" Method=\"IArchivable\">"
+                + "<Single Name=\"Kindoftask\" Type=\"{38cb1f21-e463-4240-9171-f74fb561a060}\">Cyclic</Single>"
+                + "<Single Name=\"Priority\" Type=\"string\">" + priority + "</Single>"
+                + "<Single Name=\"Interval\" Type=\"{68e48988-4399-454b-ae43-e500b779c242}\" Method=\"IArchivable\"><Single Name=\"Time\" Type=\"string\">" + (10 * priority) + "</Single><Single Name=\"Unit\" Type=\"string\">ms</Single></Single>"
+                + "<List Name=\"PouList\" Type=\"{33f568bb-4a2c-48cb-a762-34cca3066d03}\">" + pous + "</List></Single>"
+                + "<Array Name=\"Path\" Type=\"string\"><Single Type=\"string\">Device</Single><Single Type=\"string\">PLC Logic</Single><Single Type=\"string\">" + application + "</Single><Single Type=\"string\">Task Configuration</Single></Array></Single>");
         }
 
         [Fact]

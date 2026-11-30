@@ -568,6 +568,16 @@ under `"analyze"`: `fail_on`, `incomplete`, `rules.<ID>.enabled`/`severity`/
 (baseline.json, suppressions.json, session.json); source files opt out with
 `// cts:ignore-file CTS0001 -- reason`.
 
+The Concurrency rules read the task configuration's XML: what each task runs
+is its programs and everything their code calls, and tasks of different
+applications never share. CTS0102 names a global variable the code of two or
+more tasks assigns, CTS0103 a structure, array or string one task writes and
+another reads, CTS0104 a program or a GVL's function block instance two or
+more tasks run. Each finding sits on the variable's declaration (the program's
+header) and names, per task, the code that reaches it. Function blocks count by
+type, whichever instance; a write through a pointer, a reference or a
+VAR_IN_OUT is not seen.
+
 ## Project Documentation
 
 `cts docs` writes `.cts-docs/` beside the project view, offline: read `index.md` first, then `project/<Name>.md` for an object (interface, inherited members, methods/properties/actions, calls, callers, tasks, globals read and written) and `libraries/<Name>-<Version>-<Vendor>.md` for a referenced library's LibDoc (signature, description, example, interface). `symbols.jsonl` is one JSON line per symbol, to search. A library without LibDoc of the referenced version is listed under Missing LibDoc with the reason; another version never stands in. CODESYS writes LibDoc only for a library whose Project Information sets `DocFormat = reStructuredText` (`plain_text_library` otherwise), and only once a Library Manager of an IDE with Library Documentation Support shows it (`libdoc_not_generated` until then). `--libraries DIR` (default `C:\ProgramData\CODESYS`), `--out DIR`, `--check` (exit 0 fresh, 1 stale, 2 no bundle). `--show NAME` prints one library symbol's page instead and writes nothing: `TON`, `Standard.TON` or `NBS.TCP_Client` (by namespace or library name), with the methods documented below it; a library's or namespace's name alone prints all of it; no match names the symbols that hold the name, the referenced libraries with no pages, with why, and the installed libraries that hold an object so called, with the `cts lib add` that references one (a type of a library a referenced one depends on, say) (exit 1).

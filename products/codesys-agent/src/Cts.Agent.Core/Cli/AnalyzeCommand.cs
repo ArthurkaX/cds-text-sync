@@ -87,7 +87,7 @@ namespace Cts.Cli
             try
             {
                 var workspace = AnalyzeWorkspace.Resolve(options.Text("workspace"), options.Text("project_view"), work);
-                var config = AnalyzeConfig.Load(workspace.Root);
+                var config = AnalyzeConfig.Load(workspace.Root, RuleCatalog.Ids);
                 if (options.Text("fail_on") != null) config.FailOn = options.Text("fail_on");
                 if (options.Text("incomplete") != null) config.Incomplete = options.Text("incomplete");
                 var only = options.Params.TryGetValue("rule", out var rules) ? ((IEnumerable<object>)rules).Select(r => Convert.ToString(r, CultureInfo.InvariantCulture).Trim().ToUpperInvariant()).ToList() : null;
@@ -257,7 +257,7 @@ namespace Cts.Cli
                 {
                     root = AnalyzeWorkspace.Resolve(options.Text("workspace"), null, work).Root;
                     if (switching.Count > 0) Switch(root, enable, disable);
-                    config = AnalyzeConfig.Load(root);
+                    config = AnalyzeConfig.Load(root, RuleCatalog.Ids);
                 }
                 catch (Exception error) when (error is AnalyzeException || error is ArgumentException || error is IOException || error is UnauthorizedAccessException || error is JsonException)
                 {

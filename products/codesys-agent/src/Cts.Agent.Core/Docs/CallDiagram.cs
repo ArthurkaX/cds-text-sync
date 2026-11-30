@@ -18,7 +18,7 @@ namespace Cts.Docs
         //: Names a list shows before "... N more".
         const int MostNames = 20;
 
-        // *tasks*: each task with the programs it calls (ProjectDocs.TaskRoots).
+        // *tasks*: each task with the programs it calls (TaskAccess.Roots).
         // From *from* (a task or an object) or, without it, from every task
         // (every program no one calls when there are none), *depth* calls
         // down; null when *from* names neither.

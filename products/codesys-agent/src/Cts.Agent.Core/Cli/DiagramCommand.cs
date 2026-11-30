@@ -89,7 +89,7 @@ namespace Cts.Cli
             var id = ProjectInfo.ProjectIdOf(workspace.Root);
             var known = ProjectInfo.Known().FirstOrDefault(entry => entry.Id == id && entry.Name.Length > 0);
             var project = known != null ? known.Name : Path.GetFileName(workspace.Root.TrimEnd('\\', '/'));
-            var model = DiagramView.Model(project, ProjectDocs.Build(Snapshot.Read(workspace.View), name => name), ProjectDocs.TaskRoots(workspace.View), FsmCommand.Drawings(workspace.View));
+            var model = DiagramView.Model(project, ProjectDocs.Build(Snapshot.Read(workspace.View), name => name), TaskAccess.Roots(workspace.View), FsmCommand.Drawings(workspace.View));
             var file = Path.GetFullPath(options.Text("out") ?? Path.Combine(Path.GetTempPath(), "cts-diagrams", Unsafe.Replace(project, "_") + ".html"));
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             File.WriteAllText(file, DiagramView.Page(Template(), File.ReadAllText(mermaid), model), new UTF8Encoding(false));
@@ -142,7 +142,7 @@ namespace Cts.Cli
             else
             {
                 var from = options.Text("from");
-                data = CallDiagram.Render(symbols, ProjectDocs.TaskRoots(workspace.View), from, options.Number("depth", CallDepth));
+                data = CallDiagram.Render(symbols, TaskAccess.Roots(workspace.View), from, options.Number("depth", CallDepth));
                 if (data == null) throw Failure(kind, "no task or object is named " + from);
             }
             data["diagram"] = kind;

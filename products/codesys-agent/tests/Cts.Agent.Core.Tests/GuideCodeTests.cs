@@ -37,7 +37,7 @@ namespace Cts.Agent.Core.Tests
                 }
             }
             Assert.True(files.Count >= 8, "only " + files.Count + " ST examples found: the guides moved?");
-            var config = AnalyzeConfig.Load(Path.GetTempPath());
+            var config = AnalyzeConfig.Load(Path.GetTempPath(), RuleCatalog.Ids);
             var findings = Runner.Run(Snapshot.Build(".", files), config, Runner.Select(config, null), (number, count, rule) => { }).Findings;
             var dangers = findings.Where(finding => finding.Severity == Severity.Danger).Select(finding => finding.RuleId + " " + finding.Location?.Path + ":" + finding.Location?.Line + " " + finding.Message).ToList();
             Assert.True(dangers.Count == 0, string.Join("\n", dangers));
