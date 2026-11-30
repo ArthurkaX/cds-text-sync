@@ -264,8 +264,7 @@ namespace Cts.Docs
                 if (caller != null) caller.Calls.UnionWith(outside.Value.Select(library));
             }
             var globals = new GlobalAccessIndex(snapshot);
-            foreach (var task in new TaskAccess(snapshot, graph, globals).Tasks)
-                foreach (var reached in task.Reached) Symbol(reached)?.Tasks.Add(task.Name);
+            foreach (var reached in new TaskAccess(snapshot, graph, globals).Reached()) Symbol(reached.Key)?.Tasks.Add(reached.Value);
             foreach (var unit in snapshot.Units)
             {
                 var symbol = Symbol(unit.QualifiedName);

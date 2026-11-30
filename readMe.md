@@ -303,8 +303,16 @@ pull request, or as one page to browse:
 ```powershell
 cts diagram classes FB_Conveyor     # what it extends, implements, holds and refers to
 cts diagram calls --from MainTask   # the task's programs and what they call
-cts diagram view                    # every call, class and state machine drawing in one HTML page
+cts diagram tasks --since main      # what the tasks share, and how that changed since main
+cts diagram view                    # every call, class, task and state machine drawing in one HTML page
 ```
+
+`cts diagram tasks` draws each task and each GVL whose variables one task
+writes and another reads or writes, with a line per task saying how many, and
+each program two tasks run; what the Concurrency rules of `cts analyze` report
+(CTS0102-CTS0104) is red. With `--since` a commit, branch or tag is drawn in the
+same picture, and the hazards a change fixed or added are listed: the
+structure before and after a refactoring.
 
 The page opens in the browser and needs no network: pick a task, a class or a
 state machine on the left, drag and zoom the drawing, click a node to go to it.

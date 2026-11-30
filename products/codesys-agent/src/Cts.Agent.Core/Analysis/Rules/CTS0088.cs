@@ -17,7 +17,7 @@ namespace Cts.Analysis.Rules
 
         internal override IEnumerable<Finding> Check(Unit unit, RuleContext context)
         {
-            var functionBlockTypes = ProjectLookup.FunctionBlockTypes(context);
+            var functionBlockTypes = ProjectLookup.FunctionBlockTypes(context.Units);
             var instances = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var member in context.Snapshot.MembersSeenBy(unit))
                 if (ProjectLookup.IsFunctionBlockType(member.Type, functionBlockTypes)) instances[member.Name] = member.Type.Trim();

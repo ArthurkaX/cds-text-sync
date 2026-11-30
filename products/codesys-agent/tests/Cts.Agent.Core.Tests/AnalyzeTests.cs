@@ -195,7 +195,7 @@ namespace Cts.Agent.Tests
                 WriteTask(root, "TaskOther", 1, new[] { "Other" }, "Second");
                 var rule = RuleCatalog.All.Single(r => r.Id == "CTS0102");
                 var context = new RuleContext(Snapshot.Build(root, files).Built(), new AnalyzeConfig()) { Active = rule };
-                Assert.Equal(new[] { "fast", "fb_log.save" }, context.Tasks.Tasks.Single(task => task.Name == "TaskFast").Reached.OrderBy(n => n, StringComparer.Ordinal));
+                Assert.Equal(new[] { "fast", "fb_log.save" }, context.Tasks.Task(null, "TaskFast").Reached.OrderBy(n => n, StringComparer.Ordinal));
                 Assert.Equal("'GVL.nCount' is written by 2 tasks: 'TaskFast' (FB_Log.Save) and 'TaskSlow' (Slow); a task that interrupts another's update loses or mixes the values",
                     rule.Check(context).Single().Message);
             }
@@ -297,7 +297,7 @@ namespace Cts.Agent.Tests
 
         // A task object's XML file as the export writes it, under
         // Device/PLC Logic/application/Task Configuration.
-        static void WriteTask(string root, string name, int priority, string[] programs, string application = "Application")
+        internal static void WriteTask(string root, string name, int priority, string[] programs, string application = "Application")
         {
             var folder = Path.Combine(root, "Device", "PLC Logic", application, "Task Configuration");
             Directory.CreateDirectory(folder);

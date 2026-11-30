@@ -22,11 +22,18 @@ namespace Cts.Analysis
         // "Fast (cyclic 10 ms, priority 1)".
         internal string Describe()
         {
+            var rhythm = Rhythm();
+            return rhythm.Length == 0 ? Name : Name + " (" + rhythm + ")";
+        }
+
+        // "cyclic 10 ms, priority 1", "event bStart", or "" when the XML says neither.
+        internal string Rhythm()
+        {
             var parts = new List<string>();
             var kind = (Kind ?? "").ToLowerInvariant();
             if (kind.Length > 0) parts.Add(kind == "cyclic" && !string.IsNullOrEmpty(Interval) ? "cyclic " + Interval : kind == "event" && !string.IsNullOrEmpty(Event) ? "event " + Event : kind);
             if (Priority.HasValue) parts.Add("priority " + Priority.Value.ToString(CultureInfo.InvariantCulture));
-            return parts.Count == 0 ? Name : Name + " (" + string.Join(", ", parts) + ")";
+            return string.Join(", ", parts);
         }
     }
 
@@ -56,16 +63,43 @@ namespace Cts.Analysis
             }));
     }
 
+    // Something the tasks of one application share that goes wrong when one
+    // interrupts another; each Concurrency rule reports one kind.
+    internal sealed class TaskHazard
+    {
+        //: Kind: a global two tasks write (CTS0102); a structure, array or
+        //: string one writes and another reads (CTS0103); a program two run,
+        //: a GVL's block instance two call (CTS0104).
+        internal const string Written = "written", Torn = "torn", Program = "program", Instance = "instance";
+        internal string Kind;
+        // The GVL the global is in, or the program.
+        internal Unit Unit;
+        // The global; null for a program.
+        internal SharedGlobal Shared;
+        // The tasks that write, call or run it; for Torn the one that writes.
+        internal List<PlcTask> Tasks;
+        // Torn: the tasks that read it, and "a structure", "an array" or "a string".
+        internal List<PlcTask> Readers = new List<PlcTask>();
+        internal string What;
+        // The accesses that make Tasks what they are.
+        internal Func<GlobalAccess, bool> Which;
+
+        // "GVL.nCount", or the program's name.
+        internal string Name => Shared != null ? Shared.Path
+            : Unit.Header.Success ? Unit.Header.Groups["name"].Value : Snapshot.LastSegment(Unit.QualifiedName);
+    }
+
     // The tasks of the view and what their code shares. Tasks of different
     // applications never share memory, so every question is asked within one
     // application. Edges are by type: what an FB instance call runs is the
     // block's code, whichever instance it is.
     internal sealed class TaskAccess
     {
-        internal readonly List<PlcTask> Tasks;
+        readonly List<PlcTask> Tasks;
         readonly Snapshot _snapshot;
         readonly GlobalAccessIndex _globals;
         List<SharedGlobal> _shared;
+        List<TaskHazard> _hazards;
 
         internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals)
         {
@@ -88,6 +122,70 @@ namespace Cts.Analysis
 
         // Every global the code of a task reads or writes.
         internal List<SharedGlobal> Globals => _shared ?? (_shared = Share());
+
+        // What the tasks share that can go wrong, in unit order.
+        internal List<TaskHazard> Hazards => _hazards ?? (_hazards = Find());
+
+        List<TaskHazard> Find()
+        {
+            var hazards = new List<TaskHazard>();
+            foreach (var program in _snapshot.Units.Where(unit => unit.Kind == Kinds.Program))
+                foreach (var tasks in ByApplication(Running(program)).Where(group => group.Count > 1))
+                    hazards.Add(new TaskHazard { Kind = TaskHazard.Program, Unit = program, Tasks = tasks });
+            var blocks = ProjectLookup.FunctionBlockTypes(_snapshot.Units);
+            bool Write(GlobalAccess access) => access.Write;
+            foreach (var shared in Globals)
+            {
+                foreach (var writers in ByApplication(shared.Writers).Where(group => group.Count > 1))
+                {
+                    // One program several tasks run is the program's hazard.
+                    var code = writers.SelectMany(task => shared.ByTask[task].Where(Write).Select(access => access.Unit)).Distinct().ToList();
+                    if (code.Count == 1 && code[0].Kind == Kinds.Program) continue;
+                    hazards.Add(new TaskHazard { Kind = TaskHazard.Written, Unit = shared.Gvl, Shared = shared, Tasks = writers, Which = Write });
+                }
+                var what = Structured(shared.Member.Type);
+                if (what != null)
+                    foreach (var tasks in ByApplication(shared.ByTask.Keys))
+                    {
+                        // Two writers are the Written hazard.
+                        var writers = shared.Writers.Where(tasks.Contains).ToList();
+                        if (writers.Count != 1) continue;
+                        var readers = shared.Readers.Where(task => tasks.Contains(task) && task != writers[0]).ToList();
+                        if (readers.Count > 0) hazards.Add(new TaskHazard { Kind = TaskHazard.Torn, Unit = shared.Gvl, Shared = shared, Tasks = writers, Readers = readers, What = what, Which = Write });
+                    }
+                if (ProjectLookup.IsFunctionBlockType(shared.Member.Type, blocks))
+                    foreach (var callers in ByApplication(shared.With(IsCall)).Where(group => group.Count > 1))
+                        hazards.Add(new TaskHazard { Kind = TaskHazard.Instance, Unit = shared.Gvl, Shared = shared, Tasks = callers, Which = IsCall });
+            }
+            return hazards;
+        }
+
+        // "a structure", "an array", "a string", or null for a type one
+        // access reads or writes whole.
+        string Structured(string type)
+        {
+            for (var depth = 0; depth < 8 && !string.IsNullOrWhiteSpace(type); depth++)
+            {
+                var shape = StDeclarations.ClassifyType(type);
+                if (shape.Kind == "array") return "an array";
+                if (shape.Kind == "scalar") return shape.Base == "STRING" || shape.Base == "WSTRING" ? "a string" : null;
+                var named = _snapshot.ByName(Snapshot.LastSegment(shape.Name)).FirstOrDefault(unit => Kinds.Type.Contains(unit.Kind));
+                if (named == null) return null;
+                if (named.Kind == Kinds.Struct || named.Kind == Kinds.Union) return "a structure";
+                if (named.Kind != Kinds.Alias) return null;
+                type = named.Dut?.Base;
+            }
+            return null;
+        }
+
+        // The access is a call: of the instance or of one of its methods.
+        static bool IsCall(GlobalAccess access)
+        {
+            var text = access.Unit.Text ?? "";
+            var at = access.EndOffset;
+            while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+            return at < text.Length && text[at] == '(';
+        }
 
         List<SharedGlobal> Share()
         {
@@ -127,6 +225,14 @@ namespace Cts.Analysis
             if (named.Count > 1) named = named.Where(unit => unit.SourcePath.StartsWith(application, StringComparison.OrdinalIgnoreCase)).ToList();
             return named.Count == 1 ? ExecutionGraph.Key(named[0].QualifiedName) : null;
         }
+
+        // Each unit key a task reaches, with the name of that task.
+        internal IEnumerable<KeyValuePair<string, string>> Reached() =>
+            Tasks.SelectMany(task => task.Reached.Select(key => new KeyValuePair<string, string>(key, task.Name)));
+
+        // The task named *name*, in *application* or, null, in any.
+        internal PlcTask Task(string application, string name) => Tasks.FirstOrDefault(task =>
+            task.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && (application == null || task.Application.Equals(application, StringComparison.OrdinalIgnoreCase)));
 
         // The tasks that run unit.
         internal List<PlcTask> Running(Unit unit) => Tasks.Where(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName))).ToList();

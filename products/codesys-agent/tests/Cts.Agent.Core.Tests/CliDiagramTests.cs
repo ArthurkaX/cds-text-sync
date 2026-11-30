@@ -109,6 +109,58 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_task_diagram_draws_what_tasks_share_and_since_a_commit_what_a_fix_took_away()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-tasks-" + Path.GetRandomFileName());
+            try
+            {
+                var tasks = Path.Combine(root, "project-view");
+                AnalyzeTests.WriteTask(tasks, "TaskFast", 1, new[] { "Fast" });
+                AnalyzeTests.WriteTask(tasks, "TaskSlow", 2, new[] { "Slow" });
+                void Write(string name, string text) => File.WriteAllText(Path.Combine(tasks, name), text);
+                Write("GVL.st", "VAR_GLOBAL\n    nCount : INT;\n    xReady : BOOL;\n    nLimit : INT;\nEND_VAR\n");
+                Write("Fast.st", "PROGRAM Fast\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\nGVL.xReady := TRUE;\nIF GVL.nCount > GVL.nLimit THEN GVL.nCount := 0; END_IF\n");
+                Write("Slow.st", "PROGRAM Slow\n// --- implementation ---\nGVL.nCount := 0;\nIF GVL.xReady THEN GVL.xReady := FALSE; END_IF\nIF GVL.nLimit > 0 THEN ; END_IF\n");
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);
+                Assert.True(code == 0, output);
+                // nLimit both only read: it passes nothing between them.
+                Assert.Contains("ok diagram-tasks tasks=2 shared=1 hazards=2", output);
+                Assert.Contains("    n1{{\"TaskFast<br>cyclic 10 ms, priority 1\"}}", output);
+                Assert.Contains("    n3[(\"GVL<br>2 hazards\")]", output);
+                Assert.Contains("    n1 -->|\"writes 2, reads 1\"| n3", output);
+                Assert.Contains("    linkStyle 0,1 stroke:#c62828", output);
+                (_, output, _) = CliTests.RunLocal("diagram", "tasks", "GVL", "--workspace", root);
+                Assert.Contains("    n4[\"xReady<br>1 hazard\"]", output);
+                Assert.Contains("    n2 -->|\"writes, reads\"| n4", output);
+                Assert.DoesNotContain("nLimit", output);
+
+                Git(root, "init -q");
+                Git(root, "add -A");
+                Git(root, "-c user.name=Fixture -c user.email=fixture@localhost commit -qm first");
+                // The fix: Slow only asks for the reset, Fast does it.
+                Write("Slow.st", "PROGRAM Slow\n// --- implementation ---\nIF GVL.xReady THEN ; END_IF\n");
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--since", "HEAD", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains("ok diagram-tasks tasks=2 shared=1 hazards=0 since=HEAD hazards_before=2", output);
+                Assert.Contains("fixed: CTS0102 'GVL.nCount' written by 'TaskFast' and 'TaskSlow'", output);
+                Assert.Contains("fixed: CTS0102 'GVL.xReady' written by 'TaskFast' and 'TaskSlow'", output);
+                Assert.Contains("    n3[(\"GVL<br>2 hazards → 0\")]", output);
+                Assert.Contains("    n2 -->|\"reads 1 (was writes 2, reads 1)\"| n3", output);
+                // git's own index is as it was: nothing staged.
+                Assert.Equal("", GitRepository.Run(root, "status --porcelain -- project-view/GVL.st").Trim());
+                (code, _, var error) = CliTests.RunLocal("diagram", "tasks", "--since", "nowhere", "--workspace", root);
+                Assert.Equal(1, code);
+                Assert.Contains("nowhere names no commit, branch or tag here", error);
+                (code, _, error) = CliTests.RunLocal("diagram", "tasks", "Nothing", "--workspace", root);
+                Assert.Equal(1, code);
+                Assert.Contains("no task and no GVL two tasks share is named Nothing", error);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        static void Git(string folder, string args) => GitRepository.Run(folder, args);
+
+        [Fact]
         public void The_view_is_one_page_with_mermaid_and_every_drawing_in_it()
         {
             var page = Path.Combine(folder, "page.html");
@@ -121,6 +173,7 @@ namespace Cts.Agent.Tests
             Assert.DoesNotContain("/*cts:", html);
             Assert.Contains("\"calls|MainTask|3\":\"flowchart TD", html);
             Assert.Contains("\"classes|FB_Line|1\":\"classDiagram", html);
+            Assert.Contains("\"tasks||0\":", html);
             // A caller counts the project's objects it calls.
             Assert.Contains("{\"name\":\"MAIN\",\"kind\":\"PROGRAM\",\"calls\":2}", html);
             // Every "<" escaped: no text in the data can close the script it sits in.

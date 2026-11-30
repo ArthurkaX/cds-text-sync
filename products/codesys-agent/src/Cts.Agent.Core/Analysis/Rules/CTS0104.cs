@@ -17,37 +17,25 @@ namespace Cts.Analysis.Rules
 
         internal override IEnumerable<Finding> Check(RuleContext context)
         {
-            foreach (var program in context.Units.Where(unit => unit.Kind == Analysis.Kinds.Program))
-                foreach (var tasks in TaskAccess.ByApplication(context.Tasks.Running(program)).Where(group => group.Count > 1))
-                {
-                    var header = program.Header;
-                    var name = header.Success ? header.Groups["name"].Value : Snapshot.LastSegment(program.QualifiedName);
-                    int? offset = header.Success ? program.DeclarationStart + header.Groups["name"].Index : (int?)null;
-                    yield return Finding.In(program,
-                        "PROGRAM '" + name + "' runs in " + tasks.Count + " tasks: " + TaskAccess.List(tasks.Select(task => task.Describe()))
-                        + "; they share its variables, and one can interrupt the other mid-cycle",
-                        offset, offset + name.Length, name, "PROGRAM");
-                }
             var visible = new HashSet<string>(context.Units.Select(unit => unit.Id));
-            var blocks = ProjectLookup.FunctionBlockTypes(context);
-            foreach (var shared in context.Tasks.Globals.Where(shared => visible.Contains(shared.Gvl.Id) && ProjectLookup.IsFunctionBlockType(shared.Member.Type, blocks)))
-                foreach (var callers in TaskAccess.ByApplication(shared.With(IsCall)).Where(group => group.Count > 1))
+            foreach (var hazard in context.Tasks.Hazards.Where(hazard => (hazard.Kind == TaskHazard.Program || hazard.Kind == TaskHazard.Instance) && visible.Contains(hazard.Unit.Id)))
+            {
+                if (hazard.Kind == TaskHazard.Program)
                 {
-                    var offset = shared.Gvl.MemberOffset(shared.Member);
-                    yield return Finding.In(shared.Gvl,
-                        "instance '" + shared.Path + "' is called by " + callers.Count + " tasks: " + shared.Sites(callers, IsCall)
-                        + "; its state is one set both change, and one can interrupt the other mid-call",
-                        offset, offset + shared.Member.Name.Length, shared.Member.Name, shared.Member.Name + " : " + shared.Member.Type);
+                    var header = hazard.Unit.Header;
+                    int? at = header.Success ? hazard.Unit.DeclarationStart + header.Groups["name"].Index : (int?)null;
+                    yield return Finding.In(hazard.Unit,
+                        "PROGRAM '" + hazard.Name + "' runs in " + hazard.Tasks.Count + " tasks: " + TaskAccess.List(hazard.Tasks.Select(task => task.Describe()))
+                        + "; they share its variables, and one can interrupt the other mid-cycle",
+                        at, at + hazard.Name.Length, hazard.Name, "PROGRAM");
+                    continue;
                 }
-        }
-
-        // The access is a call: of the instance or of one of its methods.
-        static bool IsCall(GlobalAccess access)
-        {
-            var text = access.Unit.Text ?? "";
-            var at = access.EndOffset;
-            while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
-            return at < text.Length && text[at] == '(';
+                var member = hazard.Shared.Member;
+                var offset = hazard.Unit.MemberOffset(member);
+                yield return Finding.In(hazard.Unit, "instance '" + hazard.Name + "' is called by " + hazard.Tasks.Count + " tasks: " + hazard.Shared.Sites(hazard.Tasks, hazard.Which)
+                    + "; its state is one set both change, and one can interrupt the other mid-call",
+                    offset, offset + member.Name.Length, member.Name, member.Name + " : " + member.Type);
+            }
         }
     }
 }

@@ -66,6 +66,7 @@
     <div id="tabs">
       <button data-mode="calls">Calls</button>
       <button data-mode="classes">Classes</button>
+      <button data-mode="tasks">Tasks</button>
       <button data-mode="fsm">FSM</button>
     </div>
     <input id="filter" placeholder="Filter by name  ( / )" autocomplete="off" spellcheck="false">
@@ -96,8 +97,10 @@ const D = data.depths;
 const KINDS = {
   calls: ["TASK", "PROGRAM", "FUNCTION_BLOCK", "FUNCTION"],
   classes: ["FUNCTION_BLOCK", "STRUCT", "INTERFACE", "PROGRAM", "UNION"],
+  tasks: ["TASK", "GVL"],
 };
-const SHORT = { TASK: "task", PROGRAM: "prg", FUNCTION_BLOCK: "fb", FUNCTION: "fun", STRUCT: "struct", INTERFACE: "itf", UNION: "union" };
+const SHORT = { TASK: "task", PROGRAM: "prg", FUNCTION_BLOCK: "fb", FUNCTION: "fun", STRUCT: "struct", INTERFACE: "itf", UNION: "union", GVL: "gvl" };
+const MODES = ["calls", "classes", "tasks", "fsm"];
 const dark = matchMedia("(prefers-color-scheme: dark)").matches;
 let dirChoice = null, dirShown = "TD", drawing = 0;
 let state = { mode: "calls", name: "", depth: 3 }, hidden = new Set(), vb = null, base = null;
@@ -131,13 +134,13 @@ addEventListener("keydown", e => {
 canvasEvents();
 fromHash();
 
-function count(mode) { return mode === "calls" ? data.roots.length : mode === "classes" ? data.classes.length : data.fsm.length; }
+function count(mode) { return mode === "calls" ? data.roots.length : mode === "classes" ? data.classes.length : mode === "tasks" ? data.tasks.length : data.fsm.length; }
 function opens(mode) { return data.opens[mode] || 0; }
 
 function fromHash() {
   const [mode, name, depth] = decodeURIComponent(location.hash.slice(1)).split("|");
   const first = count("calls") ? "calls" : count("classes") ? "classes" : count("fsm") ? "fsm" : "calls";
-  const m = ["calls", "classes", "fsm"].includes(mode) ? mode : first;
+  const m = MODES.includes(mode) ? mode : first;
   state = { mode: m, name: name || "", depth: D[m] && D[m].includes(+depth) ? +depth : opens(m) };
   if (m === "fsm" && !state.name && data.fsm.length) state.name = data.fsm[0].name;
   render();
@@ -151,6 +154,8 @@ function go(next) {
 
 function items() {
   if (state.mode === "fsm") return data.fsm.map(f => ({ name: f.name, kind: "", note: "" }));
+  if (state.mode === "tasks") return [{ name: "", kind: "", note: "", label: "All tasks" }]
+    .concat(data.tasks.map(t => ({ name: t.name, kind: t.kind, note: t.hazards ? t.hazards + (t.hazards === 1 ? " hazard" : " hazards") : "" })));
   if (state.mode === "classes") return [{ name: "", kind: "", note: "", label: "Inheritance (whole project)" }]
     .concat(data.classes.map(c => ({ name: c.name, kind: c.kind, note: c.relations ? c.relations + " rel" : "" })));
   return [{ name: "", kind: "", note: "", label: data.roots.some(r => r.kind === "TASK") ? "All tasks" : "All programs" }]
@@ -171,7 +176,7 @@ function list() {
   $("list").querySelector(".on")?.scrollIntoView({ block: "nearest" });
 }
 
-function key() { return state.mode + "|" + state.name + "|" + (state.mode === "classes" && !state.name ? 0 : state.depth); }
+function key() { return state.mode + "|" + state.name + "|" + (state.mode === "classes" && !state.name || state.mode === "tasks" ? 0 : state.depth); }
 
 async function render() {
   const mine = ++drawing;
@@ -204,6 +209,8 @@ async function render() {
       try { svgText = await layout(text); }
       catch (e) { $("empty").textContent = "mermaid could not draw this: " + e.message; return; }
       if (mine !== drawing) return;
+    } else if (state.mode === "tasks") {
+      $("empty").textContent = "No two tasks of one application share a global or run one program";
     } else if (state.mode === "classes") {
       $("empty").textContent = state.name ? "Pick a class on the left" : "No class extends or implements another: pick one on the left to see what it holds and who holds it";
     } else $("empty").textContent = data.roots.length ? "Pick a task or an object on the left" : "Nothing calls anything: no task configuration and no program with calls in the folder";
@@ -226,10 +233,10 @@ async function render() {
   if ($("canvas").clientWidth / vb.w < 0.6) focusRoot(svg);
 }
 
-// The text laid out one way: TD as cts writes it, LR turned.
+// The text laid out one way: a flowchart either way, a class diagram TD as cts writes it or LR turned.
 function turned(text, dir) {
+  if (/^flowchart (TD|LR)/.test(text)) return "flowchart " + dir + text.slice(12);
   if (dir === "TD") return text;
-  if (text.startsWith("flowchart TD")) return "flowchart LR" + text.slice(12);
   if (text.startsWith("classDiagram")) return "classDiagram\n    direction LR" + text.slice(12);
   return text;
 }
@@ -256,6 +263,7 @@ async function layout(text) {
 function title() {
   if (state.mode === "fsm") return state.name || "FSM";
   if (state.mode === "classes") return state.name ? "cts diagram classes " + state.name + " --depth " + state.depth : "cts diagram classes";
+  if (state.mode === "tasks") return "cts diagram tasks" + (state.name ? " " + state.name : "");
   return "cts diagram calls" + (state.name ? " --from " + state.name : "") + " --depth " + state.depth;
 }
 
@@ -264,6 +272,8 @@ function otherView() {
   if (!state.name || state.mode === "fsm") return null;
   if (state.mode === "calls" && data.classes.some(c => c.name === state.name)) return { label: "Classes →", to: { mode: "classes", depth: opens("classes") } };
   if (state.mode === "classes" && data.roots.some(r => r.name === state.name)) return { label: "Calls →", to: { mode: "calls", depth: opens("calls") } };
+  if (state.mode === "tasks" && data.roots.some(r => r.name === state.name)) return { label: "Calls →", to: { mode: "calls", depth: opens("calls") } };
+  if (state.mode === "calls" && data.tasks.some(t => t.name === state.name)) return { label: "Tasks →", to: { mode: "tasks", depth: 0 } };
   return null;
 }
 
@@ -324,7 +334,7 @@ function fit() {
 // Too large to read fitted: start at 100% on the node the drawing is about,
 // as a map opens on a place rather than on the whole country.
 function focusRoot(svg) {
-  const id = state.mode === "calls" ? "flowchart-n1-" : "classId-" + state.name.replace(/\W/g, "_") + "-";
+  const id = state.mode !== "classes" ? "flowchart-n1-" : "classId-" + state.name.replace(/\W/g, "_") + "-";
   const g = [...svg.querySelectorAll("g[id]")].find(g => g.id.startsWith(id));
   if (!g) return;
   const c = $("canvas"), r = g.getBoundingClientRect(), cr = c.getBoundingClientRect(), k = vb.w / c.clientWidth;
@@ -379,6 +389,7 @@ function canvasEvents() {
     if (p.moved || state.mode === "fsm") return;
     const g = p.target.closest && p.target.closest(".node, g[id^='classId-']");
     const name = g && nodeName(g, e);
+    if (state.mode === "tasks") { if (name && name !== state.name && data.tasks.some(t => t.name === name)) go({ name }); return; }
     if (name && name !== state.name && (data.roots.some(r => r.name === name) || data.classes.some(cl => cl.name === name)))
       go(state.mode === "calls" && !data.roots.some(r => r.name === name) ? { mode: "classes", name, depth: opens("classes") } : { name });
   });

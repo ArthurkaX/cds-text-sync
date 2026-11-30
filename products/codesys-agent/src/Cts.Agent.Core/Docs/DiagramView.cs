@@ -3,14 +3,15 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Cts.Agent;
+using Cts.Analysis;
 
 namespace Cts.Docs
 {
     // The page `cts diagram view` writes: one HTML file that holds the viewer,
-    // mermaid and every call, class and FSM drawing of the project, so it
-    // opens offline and travels as one file.  The viewer only lays the
+    // mermaid and every call, class, task and FSM drawing of the project, so
+    // it opens offline and travels as one file.  The viewer only lays the
     // drawings out; cts decides what each one shows (CallDiagram,
-    // ClassDiagram, FsmSvg).
+    // ClassDiagram, TaskDiagram, FsmSvg).
     internal static class DiagramView
     {
         //: The depths the diagram commands draw by default, where the page opens too.
@@ -29,8 +30,9 @@ namespace Cts.Docs
         }
 
         // What the page shows of the project *project*: its classes and the
-        // objects that call, each drawn at each depth, and its machines.
-        internal static Dictionary<string, object> Model(string project, List<DocSymbol> symbols, Dictionary<string, List<string>> tasks, List<KeyValuePair<string, string>> machines)
+        // objects that call, each drawn at each depth, what its tasks share,
+        // and its machines.
+        internal static Dictionary<string, object> Model(string project, List<DocSymbol> symbols, Dictionary<string, List<string>> tasks, TaskAccess access, List<KeyValuePair<string, string>> machines)
         {
             var diagrams = new Dictionary<string, object>(StringComparer.Ordinal);
             diagrams["classes||0"] = ClassDiagram.Render(symbols, null, 1)["mermaid"];
@@ -61,6 +63,9 @@ namespace Cts.Docs
                 roots.Add(new Dictionary<string, object> { ["name"] = symbol.Name, ["kind"] = symbol.Kind, ["calls"] = calls });
                 foreach (var depth in CallDepths) diagrams["calls|" + symbol.Name + "|" + depth] = CallDiagram.Render(symbols, tasks, symbol.Name, depth)["mermaid"];
             }
+            diagrams["tasks||0"] = TaskDiagram.Render(access, null, null)["mermaid"];
+            var shared = TaskDiagram.Entries(access);
+            foreach (Dictionary<string, object> entry in shared) diagrams["tasks|" + entry["name"] + "|0"] = TaskDiagram.Render(access, null, (string)entry["name"])["mermaid"];
             return new Dictionary<string, object>
             {
                 ["project"] = project,
@@ -69,6 +74,7 @@ namespace Cts.Docs
                 ["opens"] = new Dictionary<string, object> { ["calls"] = CallDepth, ["classes"] = ClassDepth },
                 ["classes"] = classes,
                 ["roots"] = roots,
+                ["tasks"] = shared,
                 ["fsm"] = machines.Select(machine => (object)new Dictionary<string, object> { ["name"] = machine.Key, ["svg"] = machine.Value }).ToList(),
                 ["diagrams"] = diagrams,
             };

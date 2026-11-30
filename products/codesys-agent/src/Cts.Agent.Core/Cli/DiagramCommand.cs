@@ -12,10 +12,11 @@ using static Cts.Agent.JsonMap;
 
 namespace Cts.Cli
 {
-    // `cts diagram classes|calls|view`: mermaid diagrams of the sync
+    // `cts diagram classes|calls|tasks|view`: mermaid diagrams of the sync
     // folder's project, offline, from what `cts docs` reads: the class
-    // structure around a block, who calls whom from a task down, and a page
-    // that browses them all with the state machines.
+    // structure around a block, who calls whom from a task down, what the
+    // tasks share and how that changed, and a page that browses them all
+    // with the state machines.
     internal static class DiagramCommand
     {
         const int ClassDepth = DiagramView.ClassDepth;
@@ -25,7 +26,7 @@ namespace Cts.Cli
         const int MermaidEdges = 500;
 
         static readonly Regex Unsafe = new Regex(@"[^A-Za-z0-9_.\-]+");
-        static readonly Regex Arrow = new Regex(@" (?:<\|--|<\|\.\.|\*--|-->) ");
+        static readonly Regex Arrow = new Regex(@" (?:<\|--|<\|\.\.|\*--|-->|-\.->|==>)[ |]");
         static readonly CliOption Workspace = CliOption.Text("--workspace", "workspace", "DIR", "The sync folder or its project-view (default: the one around the current folder)");
 
         internal static IEnumerable<CliCommand> Commands => new[]
@@ -63,10 +64,28 @@ namespace Cts.Cli
             },
             new CliCommand
             {
+                Name = "diagram", Sub = "tasks", Arguments = "[NAME]", ArgumentLimit = 1,
+                ArgumentHelp = "A task (what it shares) or a GVL (its variables one by one)",
+                Summary = "Draw what the tasks share as a mermaid flowchart, and how that changed since a commit (offline)",
+                Description = "A mermaid flowchart of the sync folder's project: each task, and each GVL whose variables the code of two or more "
+                    + "tasks of one application reaches, a line per task and GVL with how many of them the task writes and reads; each program "
+                    + "two tasks run. What the Concurrency rules report (CTS0102-CTS0104) is red and counted as hazards. NAME draws what one task "
+                    + "shares, or one GVL's variables one by one. --since REF draws the version of a commit, branch or tag in the same picture: "
+                    + "what is gone dotted and grey, what is new thick, the counts as they were, and lists the hazards fixed and the new ones; "
+                    + "the work tree and git's index stay as they are. Needs no IDE.",
+                Options = new[]
+                {
+                    CliOption.Text("--since", "since", "REF", "Draw this commit, branch or tag's version in the same picture"),
+                    Workspace,
+                },
+                LocalExecute = (options, host, work) => Tasks(options, work), Build = Build,
+            },
+            new CliCommand
+            {
                 Name = "diagram", Sub = "view",
                 Summary = "Write every diagram of the project into one HTML page and open it (offline)",
                 Description = "One HTML file that browses the sync folder's project: the calls from each task and object, the classes around each "
-                    + "function block, structure and interface, and each state machine as the FSM window draws it, at the depths the other "
+                    + "function block, structure and interface, what the tasks share (as cts diagram tasks draws it), and each state machine as the FSM window draws it, at the depths the other "
                     + "diagram commands take. Pick on the left, drag to move, the wheel zooms, a click on a node goes to it. The page holds mermaid "
                     + "and every drawing, so it opens without a network and travels as one file. Written to --out (default: cts-diagrams in the "
                     + "temporary folder) and opened in the default browser, else Chrome or Edge, unless --no-open. Needs no IDE.",
@@ -80,6 +99,34 @@ namespace Cts.Cli
             },
         };
 
+        static IDictionary<string, object> Tasks(CliOptions options, string work)
+        {
+            var workspace = Resolve(options, work, "tasks");
+            var name = options.Arguments.FirstOrDefault();
+            var since = options.Text("since");
+            if (string.IsNullOrEmpty(since)) return Tasks(TaskDiagram.Render(TaskDiagram.Access(Snapshot.Read(workspace.View)), null, name), workspace, name);
+            // The earlier version stays on disk while it is drawn: its tasks are read from their XML then.
+            var folder = Path.Combine(Path.GetTempPath(), "cts-diagram-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                var relative = workspace.View.Substring(workspace.Root.TrimEnd('\\', '/').Length).Replace('\\', '/').Trim('/');
+                try { GitRepository.Extract(workspace.Root, since, relative, folder); }
+                catch (InvalidOperationException error) { throw Failure("tasks", error.Message); }
+                var data = Tasks(TaskDiagram.Render(TaskDiagram.Access(Snapshot.Read(workspace.View)), TaskDiagram.Access(Snapshot.Read(folder)), name), workspace, name);
+                data["since"] = since;
+                return data;
+            }
+            finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+        }
+
+        static IDictionary<string, object> Tasks(Dictionary<string, object> data, AnalyzeWorkspace workspace, string name)
+        {
+            if (data == null) throw Failure("tasks", "no task and no GVL two tasks share is named " + name);
+            data["diagram"] = "tasks";
+            data["project_view"] = workspace.View;
+            return data;
+        }
+
         static IDictionary<string, object> View(CliOptions options, string work)
         {
             var workspace = Resolve(options, work, "view");
@@ -89,7 +136,8 @@ namespace Cts.Cli
             var id = ProjectInfo.ProjectIdOf(workspace.Root);
             var known = ProjectInfo.Known().FirstOrDefault(entry => entry.Id == id && entry.Name.Length > 0);
             var project = known != null ? known.Name : Path.GetFileName(workspace.Root.TrimEnd('\\', '/'));
-            var model = DiagramView.Model(project, ProjectDocs.Build(Snapshot.Read(workspace.View), name => name), TaskAccess.Roots(workspace.View), FsmCommand.Drawings(workspace.View));
+            var snapshot = Snapshot.Read(workspace.View);
+            var model = DiagramView.Model(project, ProjectDocs.Build(snapshot, name => name), TaskAccess.Roots(workspace.View), TaskDiagram.Access(snapshot), FsmCommand.Drawings(workspace.View));
             var file = Path.GetFullPath(options.Text("out") ?? Path.Combine(Path.GetTempPath(), "cts-diagrams", Unsafe.Replace(project, "_") + ".html"));
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             File.WriteAllText(file, DiagramView.Page(Template(), File.ReadAllText(mermaid), model), new UTF8Encoding(false));
@@ -98,14 +146,14 @@ namespace Cts.Cli
             {
                 ["diagram"] = "view", ["file"] = file, ["opened"] = opened, ["project_view"] = workspace.View,
                 ["classes"] = ((List<object>)model["classes"]).Count, ["roots"] = ((List<object>)model["roots"]).Count,
-                ["machines"] = ((List<object>)model["fsm"]).Count, ["kb"] = new FileInfo(file).Length / 1024,
+                ["machines"] = ((List<object>)model["fsm"]).Count, ["shared"] = ((List<object>)model["tasks"]).Count, ["kb"] = new FileInfo(file).Length / 1024,
             };
         }
 
         static Answer BuildView(IDictionary<string, object> data)
         {
             var answer = new Answer();
-            foreach (var key in new[] { "classes", "roots", "machines", "kb", "file" }) answer.Add(key, data[key]);
+            foreach (var key in new[] { "classes", "roots", "shared", "machines", "kb", "file" }) answer.Add(key, data[key]);
             if (!Equals(data["opened"], true)) answer.Detail("open " + Text(data, "file") + " in a browser");
             return answer;
         }
@@ -153,19 +201,24 @@ namespace Cts.Cli
         static Answer Build(IDictionary<string, object> data)
         {
             var answer = new Answer();
-            foreach (var key in new[] { "classes", "relations", "left_out", "tasks", "objects", "calls", "cut" })
+            foreach (var key in new[] { "classes", "relations", "left_out", "tasks", "objects", "calls", "cut", "shared", "hazards", "since", "hazards_before" })
                 if (data.ContainsKey(key)) answer.Add(key, data[key]);
             var mermaid = Text(data, "mermaid");
             answer.Whole();
+            var kind = Text(data, "diagram");
+            foreach (var change in new[] { "fixed", "new" })
+                if (data.TryGetValue(change, out var hazards))
+                    foreach (var hazard in (IEnumerable<object>)hazards) answer.Detail(change + ": " + hazard);
             if (mermaid.Length == 0)
-                return answer.Detail(Equals(data["diagram"], "classes") ? "no class extends or implements another: name one (cts diagram classes NAME) to see what it holds and who holds it"
+                return answer.Detail(kind == "classes" ? "no class extends or implements another: name one (cts diagram classes NAME) to see what it holds and who holds it"
+                    : kind == "tasks" ? "no two tasks of one application share a global or run one program"
                     : "nothing to start from: no task configuration and no program in the folder; --from names an object");
             answer.Detail(mermaid);
             // The lines drawn, a list of forty standing for forty.
             var edges = mermaid.Split('\n').Count(line => Arrow.IsMatch(line));
             if (mermaid.Length > MermaidLimit || edges > MermaidEdges)
                 answer.Detail("[WARN] " + mermaid.Length + " characters, " + edges + " lines: mermaid draws " + MermaidLimit + " characters and " + MermaidEdges + " lines by default; "
-                    + (Equals(data["diagram"], "classes") ? "name a class, or lower --depth" : "start --from one task or object, or lower --depth"));
+                    + (kind == "classes" ? "name a class, or lower --depth" : kind == "tasks" ? "name a task or a GVL" : "start --from one task or object, or lower --depth"));
             return answer;
         }
 

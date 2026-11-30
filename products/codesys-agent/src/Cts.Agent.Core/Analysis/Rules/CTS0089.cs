@@ -25,7 +25,7 @@ namespace Cts.Analysis.Rules
             if (!IsFbInit(unit)) yield break;
             var section = unit.Body;
             if (section.IsEmpty) yield break;
-            var functionBlockTypes = ProjectLookup.FunctionBlockTypes(context);
+            var functionBlockTypes = ProjectLookup.FunctionBlockTypes(context.Units);
             var globals = ProjectLookup.GlobalMembers(context);
             if (globals.Count == 0) yield break;
             var locals = new HashSet<string>(unit.Members().Select(member => member.Name), StringComparer.OrdinalIgnoreCase);

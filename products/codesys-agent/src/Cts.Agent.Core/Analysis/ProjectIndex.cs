@@ -114,11 +114,11 @@ namespace Cts.Analysis
     {
         static readonly Regex Pointer = new Regex(@"^POINTER\s+TO\s+(?<base>.+)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
-        // Lower-case names of the project's FB types and the standard ones.
-        internal static HashSet<string> FunctionBlockTypes(RuleContext context)
+        // Lower-case names of the FB types among *units* and the standard ones.
+        internal static HashSet<string> FunctionBlockTypes(IEnumerable<Unit> units)
         {
             var names = new HashSet<string>(Library.FunctionBlocks.Select(n => n.ToLowerInvariant()));
-            foreach (var unit in context.Units.Where(unit => unit.Kind == Kinds.FunctionBlock))
+            foreach (var unit in units.Where(unit => unit.Kind == Kinds.FunctionBlock))
             {
                 names.Add(unit.QualifiedName.ToLowerInvariant());
                 names.Add(Snapshot.LastSegment(unit.QualifiedName).ToLowerInvariant());

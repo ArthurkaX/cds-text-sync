@@ -18,18 +18,14 @@ namespace Cts.Analysis.Rules
         internal override IEnumerable<Finding> Check(RuleContext context)
         {
             var visible = new HashSet<string>(context.Units.Select(unit => unit.Id));
-            foreach (var shared in context.Tasks.Globals.Where(shared => visible.Contains(shared.Gvl.Id)))
-                foreach (var writers in TaskAccess.ByApplication(shared.Writers).Where(group => group.Count > 1))
-                {
-                    // One program run by several tasks is CTS0104's.
-                    var code = writers.SelectMany(task => shared.ByTask[task].Where(access => access.Write).Select(access => access.Unit)).Distinct().ToList();
-                    if (code.Count == 1 && code[0].Kind == Analysis.Kinds.Program) continue;
-                    var offset = shared.Gvl.MemberOffset(shared.Member);
-                    yield return Finding.In(shared.Gvl,
-                        "'" + shared.Path + "' is written by " + writers.Count + " tasks: " + shared.Sites(writers, access => access.Write)
-                        + "; a task that interrupts another's update loses or mixes the values",
-                        offset, offset + shared.Member.Name.Length, shared.Member.Name, shared.Member.Name + " : " + shared.Member.Type);
-                }
+            foreach (var hazard in context.Tasks.Hazards.Where(hazard => hazard.Kind == TaskHazard.Written && visible.Contains(hazard.Unit.Id)))
+            {
+                var member = hazard.Shared.Member;
+                var offset = hazard.Unit.MemberOffset(member);
+                yield return Finding.In(hazard.Unit, "'" + hazard.Name + "' is written by " + hazard.Tasks.Count + " tasks: " + hazard.Shared.Sites(hazard.Tasks, hazard.Which)
+                    + "; a task that interrupts another's update loses or mixes the values",
+                    offset, offset + member.Name.Length, member.Name, member.Name + " : " + member.Type);
+            }
         }
     }
 }
