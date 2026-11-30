@@ -98,9 +98,9 @@ const D = data.depths;
 const KINDS = {
   calls: ["TASK", "PROGRAM", "FUNCTION_BLOCK", "FUNCTION"],
   classes: ["FUNCTION_BLOCK", "STRUCT", "INTERFACE", "PROGRAM", "UNION"],
-  tasks: ["TASK", "GVL"],
+  tasks: ["TASK", "GVL", "MOVE"],
 };
-const SHORT = { TASK: "task", PROGRAM: "prg", FUNCTION_BLOCK: "fb", FUNCTION: "fun", STRUCT: "struct", INTERFACE: "itf", UNION: "union", GVL: "gvl" };
+const SHORT = { TASK: "task", PROGRAM: "prg", FUNCTION_BLOCK: "fb", FUNCTION: "fun", STRUCT: "struct", INTERFACE: "itf", UNION: "union", GVL: "gvl", MOVE: "move" };
 const MODES = ["calls", "classes", "tasks", "folders", "fsm"];
 const dark = matchMedia("(prefers-color-scheme: dark)").matches;
 let dirChoice = null, dirShown = "TD", drawing = 0;
@@ -156,7 +156,8 @@ function go(next) {
 function items() {
   if (state.mode === "fsm") return data.fsm.map(f => ({ name: f.name, kind: "", note: "" }));
   if (state.mode === "tasks") return [{ name: "", kind: "", note: "", label: "All tasks" }]
-    .concat(data.tasks.map(t => ({ name: t.name, kind: t.kind, note: t.hazards ? t.hazards + (t.hazards === 1 ? " hazard" : " hazards") : "" })));
+    .concat(data.tasks.map(t => ({ name: t.name, kind: t.kind, note: t.hazards ? t.hazards + (t.hazards === 1 ? " hazard" : " hazards") : "" })))
+    .concat(data.moves.map(m => ({ name: m.move, kind: "MOVE", note: "fixes " + m.fixed.length + " · adds " + m.new.length })));
   if (state.mode === "folders") return [{ name: "", kind: "", note: "", label: "All folders" }]
     .concat(data.folders.map(f => ({ name: f.name, kind: "", note: f.objects + (f.objects === 1 ? " object" : " objects") + (f.loops ? " · " + f.loops + (f.loops === 1 ? " loop" : " loops") : "") })));
   if (state.mode === "classes") return [{ name: "", kind: "", note: "", label: "Inheritance (whole project)" }]
@@ -234,7 +235,9 @@ async function render() {
   if (state.mode === "fsm") { $("note").textContent = hint = "hover a step or a transition for its code · drag to move · wheel to zoom"; return; }
   $("dir").textContent = dirShown === "TD" ? "↓ top-down" : "→ left-right";
   const nodes = nodeCount(svg);
-  $("note").textContent = hint = nodes + (nodes === 1 ? " node" : " nodes") + " · click one to go to it · drag to move · wheel to zoom · 0 fits it all";
+  const m = move();
+  $("note").textContent = hint = (m ? "from " + m.from + " to " + m.to + " · fixes " + m.fixed.length + ", adds " + m.new.length + " · grey is gone, thick is new · " : "")
+    + nodes + (nodes === 1 ? " node" : " nodes") + " · click one to go to it · drag to move · wheel to zoom · 0 fits it all";
   if ($("canvas").clientWidth / vb.w < 0.6) focusRoot(svg);
 }
 
@@ -268,7 +271,7 @@ async function layout(text) {
 function title() {
   if (state.mode === "fsm") return state.name || "FSM";
   if (state.mode === "classes") return state.name ? "cts diagram classes " + state.name + " --depth " + state.depth : "cts diagram classes";
-  if (state.mode === "tasks") return "cts diagram tasks" + (state.name ? " " + state.name : "");
+  if (state.mode === "tasks") return "cts diagram tasks" + (move() ? " --move " : state.name ? " " : "") + state.name;
   if (state.mode === "folders") return "cts diagram modules" + (state.name ? " " + state.name : "");
   return "cts diagram calls" + (state.name ? " --from " + state.name : "") + " --depth " + state.depth;
 }
@@ -279,10 +282,14 @@ function otherView() {
   if (state.mode === "calls" && data.classes.some(c => c.name === state.name)) return { label: "Classes →", to: { mode: "classes", depth: opens("classes") } };
   if (state.mode === "classes" && data.roots.some(r => r.name === state.name)) return { label: "Calls →", to: { mode: "calls", depth: opens("calls") } };
   if (state.mode === "tasks" && data.roots.some(r => r.name === state.name)) return { label: "Calls →", to: { mode: "calls", depth: opens("calls") } };
+  const code = move() && move().move.split("=")[0];
+  if (code && data.roots.some(r => r.name === code)) return { label: "Calls →", to: { mode: "calls", name: code, depth: opens("calls") } };
   if (state.mode === "calls" && data.tasks.some(t => t.name === state.name)) return { label: "Tasks →", to: { mode: "tasks", depth: 0 } };
   return null;
 }
 
+// The move the Tasks tab shows, drawn before and after it.
+function move() { return state.mode === "tasks" && data.moves.find(m => m.move === state.name) || null; }
 function nodeCount(svg) { return svg.querySelectorAll(".node, g[id^='classId-']").length; }
 
 // The line of text under the pointer: one name of a list node.

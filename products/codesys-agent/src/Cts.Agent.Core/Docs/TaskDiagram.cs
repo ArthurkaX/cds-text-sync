@@ -164,14 +164,17 @@ namespace Cts.Docs
 
         // The moves of one program to another task that leave fewer hazards,
         // the best first: what each fixes and adds, in the words of the rules.
-        internal static List<object> Moves(TaskAccess access) => access.Moves().Select(move => (object)new Dictionary<string, object>
+        internal static List<object> Moves(TaskAccess access) => access.Moves().Select(Entry).ToList();
+
+        // One move: the task it goes to, those it leaves, what it fixes and adds.
+        internal static object Entry(TaskMove move) => new Dictionary<string, object>
         {
             ["move"] = move.ToString(),
             ["from"] = TaskAccess.List(move.From.Select(task => task.Describe())),
             ["to"] = move.To.Describe(),
             ["fixed"] = move.Fixed.Select(Describe).ToList(),
             ["new"] = move.Added.Select(Describe).ToList(),
-        }).ToList();
+        };
 
         // The GVL *name* names: its name, or its path in the project.
         static Unit Gvl(TaskAccess access, string name) => string.IsNullOrEmpty(name) ? null

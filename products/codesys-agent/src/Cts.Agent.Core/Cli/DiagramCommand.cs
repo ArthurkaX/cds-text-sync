@@ -218,6 +218,7 @@ namespace Cts.Cli
                 ["diagram"] = "view", ["file"] = file, ["opened"] = opened, ["project_view"] = workspace.View,
                 ["classes"] = ((List<object>)model["classes"]).Count, ["roots"] = ((List<object>)model["roots"]).Count,
                 ["machines"] = ((List<object>)model["fsm"]).Count, ["shared"] = ((List<object>)model["tasks"]).Count,
+                ["moves"] = ((List<object>)model["moves"]).Count,
                 ["folders"] = ((List<object>)model["folders"]).Count, ["kb"] = new FileInfo(file).Length / 1024,
             };
         }
@@ -225,7 +226,7 @@ namespace Cts.Cli
         static Answer BuildView(IDictionary<string, object> data)
         {
             var answer = new Answer();
-            foreach (var key in new[] { "classes", "roots", "shared", "folders", "machines", "kb", "file" }) answer.Add(key, data[key]);
+            foreach (var key in new[] { "classes", "roots", "shared", "moves", "folders", "machines", "kb", "file" }) answer.Add(key, data[key]);
             if (!Equals(data["opened"], true)) answer.Detail("open " + Text(data, "file") + " in a browser");
             return answer;
         }

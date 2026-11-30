@@ -63,7 +63,7 @@ cts analyze --changed                   (the rules on what changed)
 cts import --dry-run -> cts import -> cts build
 ```
 
-`--since` takes any commit, branch or tag: the version from before the change. `--since main` on a branch shows what the whole branch did to the tasks. The work tree and git's index stay as they are. When the change is done, `cts diagram view` holds the Tasks tab for the engineer to look at.
+`--since` takes any commit, branch or tag: the version from before the change. `--since main` on a branch shows what the whole branch did to the tasks. The work tree and git's index stay as they are. When the change is done, `cts diagram view` holds the Tasks tab for the engineer to look at, with each move drawn before and after.
 
 ## What it does not see
 

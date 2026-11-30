@@ -205,6 +205,16 @@ namespace Cts.Agent.Tests
                 Assert.Equal(1, code);
                 Assert.Contains("--moves takes no NAME and no --since", refused);
 
+                // The view lists the same moves, each drawn before and after.
+                var page = Path.Combine(root, "page.html");
+                (code, output, _) = CliTests.RunLocal("diagram", "view", "--out", page, "--no-open", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" shared=3 moves=2 ", output);
+                var html = File.ReadAllText(page);
+                Assert.Contains("{\"move\":\"F_Reset=TaskFast\",\"from\":\"TaskSlow (cyclic 20 ms, priority 2)\"", html);
+                Assert.Contains("\"tasks|F_Reset=TaskFast|0\":\"flowchart LR", html);
+                Assert.Contains("was writes 1", html);
+
                 // The change made: nothing is drawn, and the project still has its two tasks.
                 Write("F_Reset.st", "FUNCTION F_Reset : BOOL\n// --- implementation ---\nF_Reset := TRUE;\n");
                 (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);

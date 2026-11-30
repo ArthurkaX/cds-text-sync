@@ -30,7 +30,8 @@ namespace Cts.Docs
         }
 
         // What the page shows of the project *project*: its classes and the
-        // objects that call, each drawn at each depth, what its tasks share,
+        // objects that call, each drawn at each depth, what its tasks share
+        // and each move that leaves fewer hazards drawn before and after,
         // which folders use which, and its machines.
         internal static Dictionary<string, object> Model(string project, List<DocSymbol> symbols, Dictionary<string, List<string>> tasks, TaskAccess access, ProjectStructure structure, List<KeyValuePair<string, string>> machines)
         {
@@ -66,6 +67,12 @@ namespace Cts.Docs
             diagrams["tasks||0"] = TaskDiagram.Render(access, null, null)["mermaid"];
             var shared = TaskDiagram.Entries(access);
             foreach (Dictionary<string, object> entry in shared) diagrams["tasks|" + entry["name"] + "|0"] = TaskDiagram.Render(access, null, (string)entry["name"])["mermaid"];
+            var moves = new List<object>();
+            foreach (var move in access.Moves())
+            {
+                moves.Add(TaskDiagram.Entry(move));
+                diagrams["tasks|" + move + "|0"] = TaskDiagram.Render(access.With(new[] { move }), access, null)["mermaid"];
+            }
             diagrams["folders||0"] = ModuleDiagram.Render(structure, null, null)["mermaid"];
             var folders = ModuleDiagram.Entries(structure);
             foreach (Dictionary<string, object> entry in folders) diagrams["folders|" + entry["name"] + "|0"] = ModuleDiagram.Render(structure, null, (string)entry["name"])["mermaid"];
@@ -78,6 +85,7 @@ namespace Cts.Docs
                 ["classes"] = classes,
                 ["roots"] = roots,
                 ["tasks"] = shared,
+                ["moves"] = moves,
                 ["folders"] = folders,
                 ["fsm"] = machines.Select(machine => (object)new Dictionary<string, object> { ["name"] = machine.Key, ["svg"] = machine.Value }).ToList(),
                 ["diagrams"] = diagrams,
