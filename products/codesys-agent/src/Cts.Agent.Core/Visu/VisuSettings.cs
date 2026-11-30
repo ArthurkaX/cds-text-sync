@@ -90,9 +90,9 @@ namespace Cts.Visu
                         + "), and CODESYS instantiates no other (C0373): data-cds-input=\"numpad\" or \"keypad\" names the manager's");
             }
             var libraryManager = Path.Combine(AppFolder, "Library Manager.xml");
-            if (libraries.Contains(Dialogs) && File.Exists(libraryManager) && Cli.LibCommand.References(libraryManager, Dialogs) == false)
+            if (libraries.Contains(Dialogs) && File.Exists(libraryManager) && Docs.LibraryManager.References(libraryManager, Dialogs) == false)
                 problems.Add(Path.GetFileName(AppFolder) + " references no " + Dialogs + " library, which its input dialogs need (C0077): "
-                    + Cli.LibCommand.AddCommand(Dialogs, "*", "System", Path.GetFileName(AppFolder)));
+                    + Docs.LibraryManager.AddCommand(Dialogs, "*", "System", Path.GetFileName(AppFolder)));
             return problems;
         }
 

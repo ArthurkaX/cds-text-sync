@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Cts.Agent;
 using Cts.Sync;
 
 namespace Cts.Cli
@@ -18,7 +19,7 @@ namespace Cts.Cli
             readonly Dictionary<string, string> keys = new Dictionary<string, string>(StringComparer.Ordinal);
             readonly HashSet<string> used = new HashSet<string>(StringComparer.Ordinal);
             bool dirty;
-            static string Header => "build " + CliRun.Build();
+            static string Header => "build " + BuildVersion.Text();
 
             internal ContentKeyCache(string path)
             {

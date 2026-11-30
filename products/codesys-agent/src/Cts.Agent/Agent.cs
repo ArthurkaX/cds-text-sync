@@ -126,7 +126,7 @@ namespace Cts.Agent
             var host = new AgentHost(logPath, options);
             host._log.Write("==== start pid=" + Process.GetCurrentProcess().Id
                 + " clr=" + Environment.Version + " 64bit=" + Environment.Is64BitProcess
-                + " version=" + Cts.Cli.CliRun.Build()
+                + " version=" + BuildVersion.Text()
                 + " asm=" + typeof(AgentHost).Assembly.Location);
             try
             {
@@ -152,7 +152,7 @@ namespace Cts.Agent
             }
             AppDomain.CurrentDomain.SetData(AnchorKey, host);
             host._log.Write("pipe " + host._pipeName + " ready");
-            return notes + "agent " + Cts.Cli.CliRun.Build() + " listening on \\\\.\\pipe\\" + host._pipeName
+            return notes + "agent " + BuildVersion.Text() + " listening on \\\\.\\pipe\\" + host._pipeName
                 + ", " + host._online.Count + " online events" + (string.IsNullOrEmpty(options) ? "" : " [" + options + "]");
         }
 
@@ -473,7 +473,7 @@ namespace Cts.Agent
             var hello = new Dictionary<string, object>
             {
                 { "protocol", Protocol.Version },
-                { "agent_version", Cts.Cli.CliRun.Build() },
+                { "agent_version", BuildVersion.Text() },
                 { "script_dir", ScriptDir() },
                 { "pid", proc.Id },
                 { "process", proc.ProcessName },

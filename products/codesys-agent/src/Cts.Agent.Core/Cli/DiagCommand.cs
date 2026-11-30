@@ -36,7 +36,7 @@ namespace Cts.Cli
             var git = FirstLine(here, "--version");
             return new Dictionary<string, object>
             {
-                { "cts", CliRun.Build() },
+                { "cts", BuildVersion.Text() },
                 { "windows", System.Runtime.InteropServices.RuntimeInformation.OSDescription.Trim() },
                 { "git", git ?? "not found" },
                 { "git_lfs", git == null ? "not found" : FirstLine(here, "lfs version") ?? "not found" },

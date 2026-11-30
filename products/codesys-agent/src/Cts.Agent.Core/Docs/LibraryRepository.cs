@@ -91,7 +91,7 @@ namespace Cts.Docs
             foreach (var vendor in Directory.GetDirectories(libraries).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
                 foreach (var library in Directory.GetDirectories(vendor).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
                 {
-                    var folder = Cli.LibCommand.InstalledFolder(root, Path.GetFileName(library), "*", Path.GetFileName(vendor));
+                    var folder = LibraryManager.InstalledFolder(root, Path.GetFileName(library), "*", Path.GetFileName(vendor));
                     if (folder == null) continue;
                     var reference = Path.GetFileName(library) + ", " + Path.GetFileName(folder) + " (" + Path.GetFileName(vendor) + ")";
                     foreach (var name in Held(Path.Combine(folder, "browsercache"), wanted))

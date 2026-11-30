@@ -121,7 +121,7 @@ namespace Cts.Cli
             var since = new List<string>();
             foreach (var reference in Docs.LibraryReferences.Read(view, out _))
             {
-                var folder = LibCommand.InstalledFolder(root, reference.Name, reference.Version.Length == 0 ? "*" : reference.Version, reference.Vendor);
+                var folder = Docs.LibraryManager.InstalledFolder(root, reference.Name, reference.Version.Length == 0 ? "*" : reference.Version, reference.Vendor);
                 if (folder == null) continue;
                 var installed = Directory.GetFiles(folder).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max();
                 if (installed > started)

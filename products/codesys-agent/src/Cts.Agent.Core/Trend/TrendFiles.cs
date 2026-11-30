@@ -85,7 +85,7 @@ namespace Cts.Trend
             if (!Directory.GetFiles(AppFolder, Gvl + ".st", SearchOption.AllDirectories).Any())
                 Save(Path.Combine(AppFolder, Gvl + ".st"), GvlText, written);
             var libraries = Path.Combine(AppFolder, "Library Manager.xml");
-            if (File.Exists(libraries) && Cli.LibCommand.ReferenceSystem(libraries, View, "VisuTrendStorageAccess", "VisuTrendStorageAccess", "System"))
+            if (File.Exists(libraries) && Docs.LibraryManager.ReferenceSystem(libraries, "VisuTrendStorageAccess", "VisuTrendStorageAccess", "System"))
                 written.Add(Relative(libraries));
             return written;
         }

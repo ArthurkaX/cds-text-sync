@@ -76,7 +76,7 @@ namespace Cts.Cli
         static CachedIdeState ReadCachedIdeState(IDictionary<string, object> cache)
         {
             // Another cts build renders the IDE's objects its own way.
-            if (!(cache.TryGetValue("build", out var build) && Equals(Convert.ToString(build), CliRun.Build()))) return null;
+            if (!(cache.TryGetValue("build", out var build) && Equals(Convert.ToString(build), BuildVersion.Text()))) return null;
             if (!(cache.TryGetValue("skeleton", out var rawSkeleton) && rawSkeleton is IList<object> skeleton)) return null;
             if (!(cache.TryGetValue("guid_files", out var rawFiles) && rawFiles is IDictionary<string, object>)) return null;
             if (!(cache.TryGetValue("commit", out var rawCommit) && rawCommit is string commit)) return null;
@@ -186,7 +186,7 @@ namespace Cts.Cli
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllText(path, Cts.Agent.Json.Serialize(new Dictionary<string, object>
             {
-                { "build", CliRun.Build() }, { "project", project }, { "commit", commit }, { "guid_files", fileData }, { "skeleton", nodeData }, { "times", timeData },
+                { "build", BuildVersion.Text() }, { "project", project }, { "commit", commit }, { "guid_files", fileData }, { "skeleton", nodeData }, { "times", timeData },
             }));
         }
 

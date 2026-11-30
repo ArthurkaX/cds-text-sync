@@ -358,7 +358,7 @@ namespace Cts.Sync
             var part = path + ".part";
             try
             {
-                File.WriteAllText(part, Json.Pretty(new Dictionary<string, object> { { "cts", Cli.CliRun.Build() }, { "project", project }, { "objects", objects } }) + "\n", new UTF8Encoding(false));
+                File.WriteAllText(part, Json.Pretty(new Dictionary<string, object> { { "cts", BuildVersion.Text() }, { "project", project }, { "objects", objects } }) + "\n", new UTF8Encoding(false));
                 SafeFile.Replace(part, path);
             }
             catch (IOException) { if (File.Exists(part)) File.Delete(part); }
@@ -371,7 +371,7 @@ namespace Cts.Sync
             try
             {
                 var data = Json.Parse(File.ReadAllText(path)) as IDictionary<string, object>;
-                return data != null && Equals(data.ContainsKey("cts") ? data["cts"] : null, Cli.CliRun.Build())
+                return data != null && Equals(data.ContainsKey("cts") ? data["cts"] : null, BuildVersion.Text())
                     && string.Equals(Convert.ToString(data.ContainsKey("project") ? data["project"] : null), project, StringComparison.OrdinalIgnoreCase)
                     ? data["objects"] as IDictionary<string, object> ?? new Dictionary<string, object>()
                     : new Dictionary<string, object>();

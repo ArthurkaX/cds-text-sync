@@ -141,9 +141,9 @@ namespace Cts.Cli
         static void ReportOtherBuild(Hello hello, TextWriter error)
         {
             var agent = Value(hello.Data, "agent_version") as string;
-            if (agent == null || agent == Build()) return;
+            if (agent == null || agent == BuildVersion.Text()) return;
             var scriptDir = Value(hello.Data, "script_dir") as string;
-            error.WriteLine("[WARN] The IDE's agent is " + agent + (scriptDir == null ? "" : " from the ScriptDir " + scriptDir) + ", this cts is " + Build()
+            error.WriteLine("[WARN] The IDE's agent is " + agent + (scriptDir == null ? "" : " from the ScriptDir " + scriptDir) + ", this cts is " + BuildVersion.Text()
                 + ": close CODESYS and run `cts install" + (scriptDir == null ? "" : " --script-dir \"" + scriptDir + "\"")
                 + "` from the cts you use, so both are one build.");
         }
@@ -392,7 +392,7 @@ namespace Cts.Cli
             }
             if (args.Contains("--version"))
             {
-                output.WriteLine("cts " + Build());
+                output.WriteLine("cts " + BuildVersion.Text());
                 return 0;
             }
             output.WriteLine(TopHelp());
@@ -450,26 +450,6 @@ namespace Cts.Cli
             var other = CliCommands.All.Where(c => !named.Contains(c.Words)).ToList();
             if (other.Count > 0) groups.Add(new KeyValuePair<string, List<CliCommand>>("other commands", other));
             return groups;
-        }
-
-        // The release (Directory.Build.props) and the commit it was built
-        // from: `cts --version` says it, the agent's hello carries it.
-        public static string Build()
-        {
-            var assembly = typeof(CliRun).Assembly;
-            var info = (System.Reflection.AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
-                assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
-            return FormatVersion(info?.InformationalVersion ?? assembly.GetName().Version.ToString(3));
-        }
-
-        // "4.0.0-beta.1+<sha>" is "4.0.0-beta.1 (commit <8 of sha>)": a pre-release keeps its suffix.
-        internal static string FormatVersion(string informationalVersion)
-        {
-            var plus = informationalVersion.IndexOf('+');
-            if (plus < 0) return informationalVersion;
-            var commit = informationalVersion.Substring(plus + 1);
-            var version = informationalVersion.Substring(0, plus);
-            return commit.Length < 8 ? version : version + " (commit " + commit.Substring(0, 8) + ")";
         }
     }
 }

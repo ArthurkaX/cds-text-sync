@@ -8,7 +8,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
-using Cts.Cli;
 
 namespace Cts.Agent
 {
@@ -35,12 +34,16 @@ namespace Cts.Agent
 
         readonly Regex _names;
         readonly Dictionary<string, string> _kinds;
+        readonly HashSet<string> _commands, _commandNames;
 
         // *names* are (name, kind) pairs: "Pump_FB" -> "object" puts
         // <object> where Pump_FB was.  Names of fewer than three characters
-        // and those every project has stay.
-        public Redaction(IEnumerable<KeyValuePair<string, string>> names)
+        // and those every project has stay.  *commands* are the words of the
+        // cts commands (`project update`), which a command line keeps.
+        public Redaction(IEnumerable<KeyValuePair<string, string>> names, IEnumerable<string> commands)
         {
+            _commands = new HashSet<string>(commands);
+            _commandNames = new HashSet<string>(_commands.Select(words => words.Split(' ')[0]));
             _kinds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var pair in names)
             {
@@ -68,13 +71,13 @@ namespace Cts.Agent
 
         // A cts command line: the command words (`project update`) and the
         // flag names stay, every value becomes <arg>.
-        public static string Command(IList<string> args)
+        public string Command(IList<string> args)
         {
             var kept = 0;
-            if (args.Count > 0 && CliCommands.All.Any(command => command.Name == args[0]))
+            if (args.Count > 0 && _commandNames.Contains(args[0]))
             {
                 kept = 1;
-                if (args.Count > 1 && CliCommands.All.Any(command => command.Name == args[0] && command.Sub == args[1])) kept = 2;
+                if (args.Count > 1 && _commands.Contains(args[0] + " " + args[1])) kept = 2;
             }
             return string.Join(" ", args.Select((arg, i) =>
             {

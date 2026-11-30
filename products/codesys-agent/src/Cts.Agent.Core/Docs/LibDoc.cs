@@ -107,7 +107,7 @@ namespace Cts.Docs
         // the library repository, names DocFormat), and only once shown.
         static string Undocumented(string root, LibraryReference reference)
         {
-            var folder = Cli.LibCommand.InstalledFolder(root, reference.Name.Trim(), reference.Version.Trim().Length == 0 ? "*" : reference.Version.Trim(), reference.Vendor.Trim());
+            var folder = LibraryManager.InstalledFolder(root, reference.Name.Trim(), reference.Version.Trim().Length == 0 ? "*" : reference.Version.Trim(), reference.Vendor.Trim());
             var info = folder == null ? null : System.IO.Path.Combine(folder, "projectinfo");
             if (info == null || !File.Exists(info)) return "documentation_package_absent";
             var bytes = File.ReadAllBytes(info);

@@ -1168,9 +1168,9 @@ namespace Cts.Agent.Tests
 
             var (code, _, error) = Run(host, "ping");
             Assert.Equal(0, code);
-            Assert.Contains("[WARN] The IDE's agent is 1.0 from the ScriptDir C:\\Data\\CODESYS\\ScriptDir, this cts is " + CliRun.Build()
+            Assert.Contains("[WARN] The IDE's agent is 1.0 from the ScriptDir C:\\Data\\CODESYS\\ScriptDir, this cts is " + BuildVersion.Text()
                 + ": close CODESYS and run `cts install --script-dir \"C:\\Data\\CODESYS\\ScriptDir\"`", error);
-            build = CliRun.Build();
+            build = BuildVersion.Text();
             Assert.DoesNotContain("[WARN]", Run(host, "ping").error);
         }
     }

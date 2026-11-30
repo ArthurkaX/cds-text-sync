@@ -48,7 +48,7 @@ namespace Cts.Agent
             _cts.Run(new[] { "diag" }, folder, (ok, said) =>
             {
                 names.AddRange(FolderNames(folder));
-                var report = WidgetReport.Build(DateTime.Now, said, trail, shown, runs, log, new Redaction(names));
+                var report = WidgetReport.Build(DateTime.Now, said, trail, shown, runs, log, new Redaction(names, Cts.Cli.CliCommands.All.Select(command => command.Words)));
                 WindowThread.Later(view, () => SendReport(view, report));
             }, true, null, false);
         }

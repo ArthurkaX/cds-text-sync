@@ -140,7 +140,7 @@ namespace Cts.Agent.Core.Tests
                 Assert.Null(cache.Get("blob", "xml"));
                 cache.Put("blob", "xml", "xml:key");
                 cache.Save();
-                Assert.Equal("build " + CliRun.Build() + "\nblob xml xml:key", File.ReadAllText(cachePath).Trim().Replace("\r\n", "\n"));
+                Assert.Equal("build " + BuildVersion.Text() + "\nblob xml xml:key", File.ReadAllText(cachePath).Trim().Replace("\r\n", "\n"));
             }
             finally { Directory.Delete(root, true); }
         }
@@ -157,7 +157,7 @@ namespace Cts.Agent.Core.Tests
                 var cachePath = Path.Combine(root, "content-keys");
                 File.WriteAllText(cachePath, "build other\nblob xml xml:key\n");
                 Assert.Null(new ComparePlanner.ContentKeyCache(cachePath).Get("blob", "xml"));
-                File.WriteAllText(cachePath, "build " + CliRun.Build() + "\nblob xml xml:key\n");
+                File.WriteAllText(cachePath, "build " + BuildVersion.Text() + "\nblob xml xml:key\n");
                 Assert.Equal("xml:key", new ComparePlanner.ContentKeyCache(cachePath).Get("blob", "xml"));
             }
             finally { Directory.Delete(root, true); }

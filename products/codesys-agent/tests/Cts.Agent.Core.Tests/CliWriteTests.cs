@@ -14,7 +14,7 @@ namespace Cts.Agent.Tests
         [InlineData("3.4.0", "3.4.0")]
         public void Version_includes_short_commit_when_present(string informationalVersion, string expected)
         {
-            Assert.Equal(expected, CliRun.FormatVersion(informationalVersion));
+            Assert.Equal(expected, BuildVersion.Format(informationalVersion));
         }
 
         static Dictionary<string, object> Read(string value) => new Dictionary<string, object> { { "name", "x" }, { "value", value } };

@@ -58,7 +58,7 @@ namespace Cts.Agent
             if (failed != null)
             {
                 text.AppendLine("--- the last failed run ---");
-                text.AppendLine("command: cts " + Redaction.Command(failed.Args) + "  (exit " + failed.ExitCode + ", "
+                text.AppendLine("command: cts " + redaction.Command(failed.Args) + "  (exit " + failed.ExitCode + ", "
                     + (failed.Milliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s, at " + Clock(failed.Started) + ")");
                 Section(text, "output", redaction.Text(failed.Output));
                 Section(text, "errors", redaction.Text(string.Join("\n", Lines(failed.Errors).Where(line => WidgetMenu.Stage(line) == null))));
@@ -68,7 +68,7 @@ namespace Cts.Agent
             {
                 text.AppendLine("--- runs of this IDE session ---");
                 foreach (var run in earlier)
-                    text.AppendLine(Clock(run.Started) + " cts " + Redaction.Command(run.Args) + ": " + redaction.Text(Said(run)));
+                    text.AppendLine(Clock(run.Started) + " cts " + redaction.Command(run.Args) + ": " + redaction.Text(Said(run)));
             }
             var faults = (log ?? Enumerable.Empty<string>()).Where(Fault).Reverse().Take(Faults).Reverse()
                 .Select(entry => string.Join("\n", Lines(entry).Take(FaultLines))).ToList();

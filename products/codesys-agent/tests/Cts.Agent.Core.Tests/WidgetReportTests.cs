@@ -15,10 +15,12 @@ namespace Cts.Agent.Tests
             return new WidgetRun { Started = Now.AddSeconds(-5), Args = args, ExitCode = exit, Milliseconds = 2300, Output = output, Errors = errors, Line = line };
         }
 
+        static readonly IEnumerable<string> Commands = Cts.Cli.CliCommands.All.Select(command => command.Words);
+
         static Redaction Known() => new Redaction(new Dictionary<string, string>
         {
             { "PumpStation", "project" }, { "Pump_FB", "object" }, { "feature-valves", "branch" }, { "jdoe", "user" }, { "Application", "object" },
-        });
+        }, Commands);
 
         [Fact]
         public void TheReportNamesNoObjectBranchPathOrTyped()
@@ -72,7 +74,7 @@ namespace Cts.Agent.Tests
         [Fact]
         public void AnObjectNamedAsAPlaceholderLeavesThePlaceholder()
         {
-            var redaction = new Redaction(new Dictionary<string, string> { { "file", "object" }, { "path", "object" } });
+            var redaction = new Redaction(new Dictionary<string, string> { { "file", "object" }, { "path", "object" } }, Commands);
             Assert.Equal("<file> at <path> then <object>", redaction.Text("Main.st at C:\\work\\a then file"));
         }
 
@@ -98,8 +100,8 @@ namespace Cts.Agent.Tests
             Assert.Equal("set '…', cause=\"no sync base\", kept '<object>' '--force'", redaction.Text("set 'Motor speed', cause=\"no sync base\", kept 'Pump_FB' '--force'"));
             Assert.Equal("<object>.Application stays, Pump_FBX too", redaction.Text("Pump_FB.Application stays, Pump_FBX too"));
             Assert.Equal("<file> and <file>", redaction.Text("POUs/Pump.st and Main.xml"));
-            Assert.Equal("analyze rules --json --since=<arg> <arg>", Redaction.Command(new[] { "analyze", "rules", "--json", "--since=main", "x" }));
-            Assert.Equal("write <arg> <arg>", Redaction.Command(new[] { "write", "GVL.speed", "-5" }));
+            Assert.Equal("analyze rules --json --since=<arg> <arg>", Known().Command(new[] { "analyze", "rules", "--json", "--since=main", "x" }));
+            Assert.Equal("write <arg> <arg>", Known().Command(new[] { "write", "GVL.speed", "-5" }));
         }
 
 #if DEBUG
