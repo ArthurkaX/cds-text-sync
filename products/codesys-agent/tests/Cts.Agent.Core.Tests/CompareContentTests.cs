@@ -255,6 +255,35 @@ namespace Cts.Agent.Core.Tests
             finally { Directory.Delete(root, true); }
         }
 
+        // An object with no text, an interface property's GET / END_GET, an
+        // accessor or an action with an empty body, read as unchanged when one
+        // side lost it, so import --force did not make it again (#78).
+        [Theory]
+        [InlineData("INTERFACE I_A\nEND_INTERFACE\n\nPROPERTY P : BOOL\nGET\nEND_GET\nSET\nEND_SET\nEND_PROPERTY\n", "GET\nEND_GET\n", "Get", true)]
+        [InlineData("INTERFACE I_A\nEND_INTERFACE\n\nPROPERTY P : BOOL\nGET\nEND_GET\nSET\nEND_SET\nEND_PROPERTY\n", "SET\nEND_SET\n", "Set", false)]
+        [InlineData("FUNCTION_BLOCK A\nEND_FUNCTION_BLOCK\n\nPROPERTY P : BOOL\nGET\n" + StPragma.ImplementationMarker + "\nEND_GET\nEND_PROPERTY\n", "GET\n" + StPragma.ImplementationMarker + "\nEND_GET\n", "Get", true)]
+        [InlineData("FUNCTION_BLOCK A\nEND_FUNCTION_BLOCK\n\nACTION Act:\nEND_ACTION\n", "\nACTION Act:\nEND_ACTION\n", "Act", false)]
+        public void AnEmptyObjectOneSideLostIsADeletion(string text, string block, string name, bool inTheIde)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-compare-" + System.Guid.NewGuid().ToString("N"));
+            var b = Path.Combine(root, "base"); var d = Path.Combine(root, "disk"); var i = Path.Combine(root, "ide");
+            Directory.CreateDirectory(b); Directory.CreateDirectory(d); Directory.CreateDirectory(i);
+            try
+            {
+                File.WriteAllText(Path.Combine(b, "A.st"), text);
+                File.WriteAllText(Path.Combine(inTheIde ? i : d, "A.st"), text.Replace(block, ""));
+                File.WriteAllText(Path.Combine(inTheIde ? d : i, "A.st"), text);
+                var records = new List<CompareRecord>();
+                var counts = new Dictionary<string, int> { { "unchanged", 0 } };
+                ComparePlanner.CompareSt(StViewReader.Read(d), StViewReader.Read(b), StViewReader.Read(i), new HashSet<string>(), new HashSet<string>(), records, counts, false, null);
+                var record = Assert.Single(records);
+                Assert.Equal(name, record.Name);
+                Assert.Equal(inTheIde ? "ide_changed" : "deleted", record.Category);
+                Assert.Equal(inTheIde, record.IdeDeleted);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         static byte[] Bytes(string value) => new UTF8Encoding(false).GetBytes(value);
 
         sealed class FixedViewFiles : IViewFiles

@@ -32,7 +32,9 @@ namespace Cts.Sync
         internal static List<string> DifferentParts(StViewObject left, StViewObject right)
         {
             var result = new List<string>();
-            if (!string.Equals(DeclarationText(left?.Declaration), DeclarationText(right?.Declaration), StringComparison.Ordinal)) result.Add("declaration");
+            // An object one side lacks differs even when its text is empty: an interface property's GET / END_GET.
+            if ((left == null) != (right == null)) result.Add("declaration");
+            else if (!string.Equals(DeclarationText(left?.Declaration), DeclarationText(right?.Declaration), StringComparison.Ordinal)) result.Add("declaration");
             if (!string.Equals(PartText(left?.Implementation), PartText(right?.Implementation), StringComparison.Ordinal)) result.Add("implementation");
             if (StPragma.Settings.Any(setting => StPragma.Value(left?.Settings, setting) != StPragma.Value(right?.Settings, setting))
                 || !string.Equals(left?.Folder ?? "", right?.Folder ?? "", StringComparison.Ordinal)) result.Add("settings");
