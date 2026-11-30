@@ -158,6 +158,56 @@ namespace Cts.Agent.Tests
             finally { Directory.Delete(root, true); }
         }
 
+        [Fact]
+        public void Moves_name_the_least_code_that_takes_a_hazard_away_and_a_move_is_drawn_before_and_after()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-moves-" + Path.GetRandomFileName());
+            try
+            {
+                var tasks = Path.Combine(root, "project-view");
+                AnalyzeTests.WriteTask(tasks, "TaskFast", 1, new[] { "Fast" });
+                AnalyzeTests.WriteTask(tasks, "TaskSlow", 2, new[] { "Slow" });
+                void Write(string name, string text) => File.WriteAllText(Path.Combine(tasks, name), text);
+                Write("GVL.st", "VAR_GLOBAL\n    nCount : INT;\n    nShown : INT;\nEND_VAR\n");
+                Write("Fast.st", "PROGRAM Fast\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\n");
+                Write("Slow.st", "PROGRAM Slow\n// --- implementation ---\nGVL.nShown := 1;\nF_Reset();\n");
+                Write("F_Reset.st", "FUNCTION F_Reset : BOOL\n// --- implementation ---\nGVL.nCount := 0;\n");
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.StartsWith("ok diagram-tasks hazards=1 moves=2", output);
+                Assert.Contains("move F_Reset=TaskFast: fixes 1, adds 0; from TaskSlow (cyclic 20 ms, priority 2) to TaskFast (cyclic 10 ms, priority 1)", output);
+                Assert.Contains("  fixed: CTS0102 'GVL.nCount' written by 'TaskFast' and 'TaskSlow'", output);
+                Assert.Contains("move Fast=TaskSlow: fixes 1, adds 0", output);
+                // Slow with F_Reset fixes as much with more code moved.
+                Assert.DoesNotContain("move Slow=", output);
+                Assert.Contains("draw one before and after: cts diagram tasks --move Fast=TaskSlow", output);
+
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--move", "F_Reset=TaskFast", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains("ok diagram-tasks tasks=2 shared=0 hazards=0 move=\"F_Reset=TaskFast\" hazards_before=1", output);
+                Assert.Contains("fixed: CTS0102 'GVL.nCount' written by 'TaskFast' and 'TaskSlow'", output);
+                // Nothing is shared any more: GVL and both lines drawn as they were.
+                Assert.Contains("    n3[(\"GVL<br>1 hazard → 0\")]", output);
+                Assert.Contains("    n2 -.->|\"was writes 1\"| n3", output);
+
+                foreach (var (move, said) in new[]
+                {
+                    ("F_Reset", "--move takes CODE=TASK, not F_Reset"),
+                    ("F_Reset=Nowhere", "no task is named Nowhere"),
+                    ("F_Nothing=TaskFast", "no task of TaskFast's application runs F_Nothing"),
+                })
+                {
+                    (code, _, var error) = CliTests.RunLocal("diagram", "tasks", "--move", move, "--workspace", root);
+                    Assert.Equal(1, code);
+                    Assert.Contains(said, error);
+                }
+                (code, _, var refused) = CliTests.RunLocal("diagram", "tasks", "GVL", "--moves", "--workspace", root);
+                Assert.Equal(1, code);
+                Assert.Contains("--moves takes no NAME and no --since", refused);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         static void Git(string folder, string args) => GitRepository.Run(folder, args);
 
         [Fact]

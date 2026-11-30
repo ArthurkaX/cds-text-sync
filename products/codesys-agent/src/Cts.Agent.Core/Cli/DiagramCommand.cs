@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -72,10 +73,18 @@ namespace Cts.Cli
                     + "two tasks run. What the Concurrency rules report (CTS0102-CTS0104) is red and counted as hazards. NAME draws what one task "
                     + "shares, or one GVL's variables one by one. --since REF draws the version of a commit, branch or tag in the same picture: "
                     + "what is gone dotted and grey, what is new thick, the counts as they were, and lists the hazards fixed and the new ones; "
-                    + "the work tree and git's index stay as they are. Needs no IDE.",
+                    + "the work tree and git's index stay as they are. --move CODE=TASK draws the project as it would be with CODE run by "
+                    + "TASK alone among its application's tasks, against the project as it is (or as --since has it); --moves lists the moves "
+                    + "of code that makes a hazard (the block, method or function with the access, or its program) to another task of that "
+                    + "hazard which leave fewer hazards: those that add none first, then the most fixed, then the least code moved, each with "
+                    + "what it fixes and adds. CODE may be a block, a method (FB_Log.Save), a function or a program; it moves with all it calls, "
+                    + "for every instance. Only hazards are weighed: whether the code may run at the other task's interval and priority is yours to judge. "
+                    + "The task configuration is not changed. Needs no IDE.",
                 Options = new[]
                 {
                     CliOption.Text("--since", "since", "REF", "Draw this commit, branch or tag's version in the same picture"),
+                    CliOption.Many("--move", "move", "CODE=TASK", "Draw the project with this block, method, function or program run by TASK alone (repeatable)"),
+                    CliOption.Switch("--moves", "moves", "List the moves of code to another task that leave fewer hazards, instead of drawing"),
                     Workspace,
                 },
                 LocalExecute = (options, host, work) => Tasks(options, work), Build = Build,
@@ -104,7 +113,21 @@ namespace Cts.Cli
             var workspace = Resolve(options, work, "tasks");
             var name = options.Arguments.FirstOrDefault();
             var since = options.Text("since");
-            if (string.IsNullOrEmpty(since)) return Tasks(TaskDiagram.Render(TaskDiagram.Access(Snapshot.Read(workspace.View)), null, name), workspace, name);
+            var moves = new List<TaskMove>();
+            if (options.Params.TryGetValue("move", out var given))
+                foreach (var text in ((IEnumerable<object>)given).Select(each => Convert.ToString(each, CultureInfo.InvariantCulture)))
+                    moves.Add(TaskMove.Parse(text) ?? throw Failure("tasks", "--move takes CODE=TASK, not " + text));
+            var current = TaskDiagram.Access(Snapshot.Read(workspace.View));
+            TaskAccess now;
+            try { now = moves.Count > 0 ? current.With(moves) : current; }
+            catch (InvalidOperationException error) { throw Failure("tasks", error.Message); }
+            if (options.Params.ContainsKey("moves"))
+            {
+                if (name != null || since != null) throw Failure("tasks", "--moves takes no NAME and no --since: it weighs every hazard of the project as it is");
+                var found = TaskDiagram.Moves(now);
+                return Moved(new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count, ["moves"] = found, ["project_view"] = workspace.View }, moves);
+            }
+            if (string.IsNullOrEmpty(since)) return Moved(Tasks(TaskDiagram.Render(now, moves.Count > 0 ? current : null, name), workspace, name), moves);
             // The earlier version stays on disk while it is drawn: its tasks are read from their XML then.
             var folder = Path.Combine(Path.GetTempPath(), "cts-diagram-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
@@ -112,9 +135,9 @@ namespace Cts.Cli
                 var relative = workspace.View.Substring(workspace.Root.TrimEnd('\\', '/').Length).Replace('\\', '/').Trim('/');
                 try { GitRepository.Extract(workspace.Root, since, relative, folder); }
                 catch (InvalidOperationException error) { throw Failure("tasks", error.Message); }
-                var data = Tasks(TaskDiagram.Render(TaskDiagram.Access(Snapshot.Read(workspace.View)), TaskDiagram.Access(Snapshot.Read(folder)), name), workspace, name);
+                var data = Tasks(TaskDiagram.Render(now, TaskDiagram.Access(Snapshot.Read(folder)), name), workspace, name);
                 data["since"] = since;
-                return data;
+                return Moved(data, moves);
             }
             finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
         }
@@ -124,6 +147,13 @@ namespace Cts.Cli
             if (data == null) throw Failure("tasks", "no task and no GVL two tasks share is named " + name);
             data["diagram"] = "tasks";
             data["project_view"] = workspace.View;
+            return data;
+        }
+
+        // The moves the answer is drawn with, as given.
+        static IDictionary<string, object> Moved(IDictionary<string, object> data, List<TaskMove> moves)
+        {
+            if (moves.Count > 0) data["move"] = string.Join(", ", moves);
             return data;
         }
 
@@ -201,8 +231,9 @@ namespace Cts.Cli
         static Answer Build(IDictionary<string, object> data)
         {
             var answer = new Answer();
-            foreach (var key in new[] { "classes", "relations", "left_out", "tasks", "objects", "calls", "cut", "shared", "hazards", "since", "hazards_before" })
+            foreach (var key in new[] { "classes", "relations", "left_out", "tasks", "objects", "calls", "cut", "shared", "hazards", "since", "move", "hazards_before" })
                 if (data.ContainsKey(key)) answer.Add(key, data[key]);
+            if (data.TryGetValue("moves", out var moves)) return Moves(answer, (List<object>)moves);
             var mermaid = Text(data, "mermaid");
             answer.Whole();
             var kind = Text(data, "diagram");
@@ -221,6 +252,28 @@ namespace Cts.Cli
                     + (kind == "classes" ? "name a class, or lower --depth" : kind == "tasks" ? "name a task or a GVL" : "start --from one task or object, or lower --depth"));
             return answer;
         }
+
+        // "move PRG_Log=TaskFast: fixes 2, adds 0; from TaskSlow (cyclic 20 ms,
+        // priority 2) to TaskFast (cyclic 10 ms, priority 1)", what it fixes
+        // and adds under it, and how to draw it.
+        static Answer Moves(Answer answer, List<object> moves)
+        {
+            answer.Add("moves", moves.Count);
+            answer.Whole();
+            if (moves.Count == 0) return answer.Detail("no move of code to another task of its hazard leaves fewer hazards");
+            foreach (IDictionary<string, object> move in moves.Take(MovesShown))
+            {
+                var fixes = (List<string>)move["fixed"];
+                var adds = (List<string>)move["new"];
+                answer.Detail("move " + move["move"] + ": fixes " + fixes.Count + ", adds " + adds.Count + "; from " + move["from"] + " to " + move["to"]);
+                foreach (var hazard in fixes) answer.Detail("  fixed: " + hazard);
+                foreach (var hazard in adds) answer.Detail("  new: " + hazard);
+            }
+            if (moves.Count > MovesShown) answer.Detail("and " + (moves.Count - MovesShown) + " more");
+            return answer.Detail("draw one before and after: cts diagram tasks --move " + ((IDictionary<string, object>)moves[0])["move"]);
+        }
+
+        const int MovesShown = 10;
 
         static CliFailure Failure(string kind, string message) => new CliFailure("diagram-" + kind, "refused", message, "cts diagram " + kind + " --help", 1);
     }

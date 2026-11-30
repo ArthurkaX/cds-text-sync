@@ -162,6 +162,17 @@ namespace Cts.Docs
             return entries;
         }
 
+        // The moves of one program to another task that leave fewer hazards,
+        // the best first: what each fixes and adds, in the words of the rules.
+        internal static List<object> Moves(TaskAccess access) => access.Moves().Select(move => (object)new Dictionary<string, object>
+        {
+            ["move"] = move.ToString(),
+            ["from"] = TaskAccess.List(move.From.Select(task => task.Describe())),
+            ["to"] = move.To.Describe(),
+            ["fixed"] = move.Fixed.Select(Describe).ToList(),
+            ["new"] = move.Added.Select(Describe).ToList(),
+        }).ToList();
+
         // The GVL *name* names: its name, or its path in the project.
         static Unit Gvl(TaskAccess access, string name) => string.IsNullOrEmpty(name) ? null
             : access.Globals.Select(shared => shared.Gvl).FirstOrDefault(unit => Snapshot.LastSegment(unit.QualifiedName).Equals(name, StringComparison.OrdinalIgnoreCase) || unit.QualifiedName.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -220,7 +231,7 @@ namespace Cts.Docs
                 }
                 version.Nodes[node].Hazards++;
                 foreach (var each in hazard.Tasks.Concat(hazard.Readers)) EdgeOf(each, node).Hazards++;
-                version.Hazards[hazard.Kind + "|" + application.ToLowerInvariant() + "|" + hazard.Name.ToLowerInvariant()] = new KeyValuePair<string, string>(Describe(hazard), node);
+                version.Hazards[hazard.Key] = new KeyValuePair<string, string>(Describe(hazard), node);
             }
             if (task == null) return version;
             // One task: the nodes it reaches, with every task that shares them.

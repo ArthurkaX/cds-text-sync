@@ -312,7 +312,10 @@ writes and another reads or writes, with a line per task saying how many, and
 each program two tasks run; what the Concurrency rules of `cts analyze` report
 (CTS0102-CTS0104) is red. With `--since` a commit, branch or tag is drawn in the
 same picture, and the hazards a change fixed or added are listed: the
-structure before and after a refactoring.
+structure before and after a refactoring. `--moves` lists which block, method
+or program to run in which other task to take hazards away, and
+`--move FB_Log=TaskFast` draws the result before any code changes;
+`cts guide tasks` is the whole recipe.
 
 The page opens in the browser and needs no network: pick a task, a class or a
 state machine on the left, drag and zoom the drawing, click a node to go to it.

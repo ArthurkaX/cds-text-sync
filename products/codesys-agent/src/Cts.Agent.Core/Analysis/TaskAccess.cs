@@ -18,6 +18,18 @@ namespace Cts.Analysis
         // Lower-case qualified names of the units the task runs: its programs
         // and everything their calls reach.
         internal HashSet<string> Reached = new HashSet<string>(StringComparer.Ordinal);
+        // Moves made: the unit keys the task runs besides its programs, and
+        // those it no longer runs, whoever calls them.
+        internal List<string> Moved = new List<string>();
+        internal HashSet<string> Away = new HashSet<string>(StringComparer.Ordinal);
+
+        // The task as its XML has it, before what it reaches is worked out.
+        internal PlcTask Copy() => new PlcTask
+        {
+            Name = Name, Kind = Kind, Interval = Interval, Event = Event, Application = Application, File = File,
+            Priority = Priority, Programs = new List<string>(Programs),
+            Moved = new List<string>(Moved), Away = new HashSet<string>(Away, StringComparer.Ordinal),
+        };
 
         // "Fast (cyclic 10 ms, priority 1)".
         internal string Describe()
@@ -84,9 +96,39 @@ namespace Cts.Analysis
         // The accesses that make Tasks what they are.
         internal Func<GlobalAccess, bool> Which;
 
+        // What the hazard is about, whichever tasks it is between: the same
+        // key before and after a change means the hazard stayed.
+        internal string Key => Kind + "|" + Tasks[0].Application.ToLowerInvariant() + "|" + Name.ToLowerInvariant();
+
         // "GVL.nCount", or the program's name.
         internal string Name => Shared != null ? Shared.Path
             : Unit.Header.Success ? Unit.Header.Groups["name"].Value : Snapshot.LastSegment(Unit.QualifiedName);
+    }
+
+    // Code run by one task alone among the tasks of its application: a
+    // program, a block, a method or a function, with all it calls, whoever
+    // calls it now. When the search proposes it, also what that fixes and adds.
+    internal sealed class TaskMove
+    {
+        // As code names it: PRG_Main, FB_Log, FB_Log.Save.
+        internal string Code, Task;
+        // Null: the application of the first task so named.
+        internal string Application;
+        internal List<PlcTask> From;
+        internal PlcTask To;
+        internal List<TaskHazard> Fixed, Added;
+        // How many units the move takes out of a task, theirs and what they call.
+        internal int Taken;
+
+        // "FB_Log.Save=TaskSlow", or null when the text is not that.
+        internal static TaskMove Parse(string text)
+        {
+            var at = (text ?? "").IndexOf('=');
+            if (at <= 0 || at == text.Length - 1) return null;
+            return new TaskMove { Code = text.Substring(0, at).Trim(), Task = text.Substring(at + 1).Trim() };
+        }
+
+        public override string ToString() => Code + "=" + Task;
     }
 
     // The tasks of the view and what their code shares. Tasks of different
@@ -97,27 +139,97 @@ namespace Cts.Analysis
     {
         readonly List<PlcTask> Tasks;
         readonly Snapshot _snapshot;
+        readonly ExecutionGraph _graph;
         readonly GlobalAccessIndex _globals;
         List<SharedGlobal> _shared;
         List<TaskHazard> _hazards;
 
-        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals)
+        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals) : this(snapshot, graph, globals, Read(snapshot.Root)) { }
+
+        TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals, List<PlcTask> tasks)
         {
             _snapshot = snapshot;
+            _graph = graph;
             _globals = globals;
-            Tasks = Read(snapshot.Root);
+            Tasks = tasks;
             foreach (var task in Tasks)
             {
                 var queue = new Queue<string>();
-                foreach (var program in task.Programs)
-                {
-                    var key = graph.Resolve(program) ?? Program(snapshot, task, program);
-                    if (key != null && task.Reached.Add(key)) queue.Enqueue(key);
-                }
+                foreach (var key in task.Programs.Select(program => graph.Resolve(program) ?? Program(snapshot, task, program)).Concat(task.Moved))
+                    if (key != null && (!task.Away.Contains(key) || task.Moved.Contains(key)) && task.Reached.Add(key)) queue.Enqueue(key);
                 while (queue.Count > 0)
                     if (graph.Calls.TryGetValue(queue.Dequeue(), out var callees))
-                        foreach (var callee in callees.Where(task.Reached.Add)) queue.Enqueue(callee);
+                        foreach (var callee in callees.Where(callee => !task.Away.Contains(callee) && task.Reached.Add(callee))) queue.Enqueue(callee);
             }
+        }
+
+        // The same project with each move made. Throws InvalidOperationException
+        // naming a task no task is named, or code no task of its application runs.
+        internal TaskAccess With(IEnumerable<TaskMove> moves)
+        {
+            var tasks = Tasks.Select(task => task.Copy()).ToList();
+            foreach (var move in moves)
+            {
+                var to = tasks.FirstOrDefault(task => task.Name.Equals(move.Task, StringComparison.OrdinalIgnoreCase)
+                    && (move.Application == null || task.Application.Equals(move.Application, StringComparison.OrdinalIgnoreCase)))
+                    ?? throw new InvalidOperationException("no task is named " + move.Task);
+                var mates = Tasks.Where(task => task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase)).ToList();
+                var key = _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)
+                        && (Display(unit).Equals(move.Code, StringComparison.OrdinalIgnoreCase) || unit.QualifiedName.Equals(move.Code, StringComparison.OrdinalIgnoreCase)))
+                    .Select(unit => ExecutionGraph.Key(unit.QualifiedName)).FirstOrDefault(found => mates.Any(task => task.Reached.Contains(found)))
+                    ?? throw new InvalidOperationException("no task of " + to.Name + "'s application runs " + move.Code);
+                foreach (var task in tasks.Where(task => task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase)))
+                {
+                    task.Moved.Remove(key);
+                    task.Away.Add(key);
+                }
+                to.Away.Remove(key);
+                to.Moved.Add(key);
+            }
+            return new TaskAccess(_snapshot, _graph, _globals, tasks);
+        }
+
+        // Each move of code that makes a hazard, from one task of the hazard to
+        // another, that leaves fewer hazards: the code with the accesses, the
+        // program running it, or the program two tasks run. Those that add
+        // none first, the most taken away first, then the least code moved; a move another does with less
+        // code, fixing as much and adding no more, is left out. Only hazards
+        // are weighed: whether the code may run at the other task's interval
+        // and priority is the reader's call.
+        internal List<TaskMove> Moves()
+        {
+            Dictionary<string, TaskHazard> ByKey(TaskAccess access) => access.Hazards.GroupBy(hazard => hazard.Key).ToDictionary(group => group.Key, group => group.First());
+            var before = ByKey(this);
+            var moves = new List<TaskMove>();
+            var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var hazard in Hazards)
+            {
+                var involved = hazard.Tasks.Concat(hazard.Readers).Distinct().ToList();
+                foreach (var from in involved)
+                {
+                    var code = hazard.Shared == null ? new List<Unit> { hazard.Unit } : hazard.Shared.ByTask[from].Select(access => access.Unit).ToList();
+                    code.AddRange(_snapshot.Units.Where(unit => unit.Kind == Kinds.Program && from.Programs.Any(program => program.Equals(Snapshot.LastSegment(unit.QualifiedName), StringComparison.OrdinalIgnoreCase))));
+                    foreach (var unit in code.Distinct())
+                        foreach (var to in involved.Where(task => task != from && tried.Add(task.Application + "\n" + unit.Id + "\n" + task.Name)))
+                        {
+                            var move = new TaskMove { Code = Display(unit), Task = to.Name, Application = to.Application, To = to };
+                            var moved = With(new[] { move });
+                            var after = ByKey(moved);
+                            move.Fixed = before.Where(pair => !after.ContainsKey(pair.Key)).Select(pair => pair.Value).ToList();
+                            move.Added = after.Where(pair => !before.ContainsKey(pair.Key)).Select(pair => pair.Value).ToList();
+                            if (move.Fixed.Count <= move.Added.Count) continue;
+                            var key = ExecutionGraph.Key(unit.QualifiedName);
+                            move.From = Tasks.Where(task => task != to && task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase) && task.Reached.Contains(key)).ToList();
+                            move.Taken = Tasks.Zip(moved.Tasks, (was, now) => was.Reached.Count(each => !now.Reached.Contains(each))).Sum();
+                            moves.Add(move);
+                        }
+                }
+            }
+            moves = moves.OrderBy(move => move.Added.Count > 0).ThenByDescending(move => move.Fixed.Count - move.Added.Count).ThenBy(move => move.Taken)
+                .ThenBy(move => move.Code, StringComparer.OrdinalIgnoreCase).ThenBy(move => move.Task, StringComparer.OrdinalIgnoreCase).ToList();
+            IEnumerable<string> Keys(List<TaskHazard> hazards) => hazards.Select(hazard => hazard.Key);
+            return moves.Where(move => !moves.Any(other => other.Taken < move.Taken
+                && !Keys(move.Fixed).Except(Keys(other.Fixed)).Any() && !Keys(other.Added).Except(Keys(move.Added)).Any())).ToList();
         }
 
         // Every global the code of a task reads or writes.

@@ -57,7 +57,7 @@ namespace Cts.Agent.Core.Tests
         public void Local_commands_print_verdicts_and_json_payloads()
         {
             var index = Run("guide");
-            Assert.StartsWith("ok guide rules=5 topics=13", index);
+            Assert.StartsWith("ok guide rules=5 topics=14", index);
             Assert.Contains("Rules:", index);
             Assert.True(index.IndexOf("Common jobs:", StringComparison.Ordinal) < index.IndexOf("Topics:", StringComparison.Ordinal));
             Assert.Contains("Run ST unit tests: cts test", index);
@@ -71,6 +71,7 @@ namespace Cts.Agent.Core.Tests
             Assert.StartsWith("{", guideJson);
             Assert.Contains("\"topic\": \"compare\"", guideJson);
             Assert.Contains("ok guide topic=compare", Run("guide", "compare"));
+            Assert.Contains("cts diagram tasks --moves", Run("guide", "tasks"));
             Assert.Contains("## Folder and IDE Synchronization", Run("guide", "compare"));
             Assert.DoesNotContain("## PLC Lifecycle", Run("guide", "compare"));
             Assert.Contains("\n  Compare tools  ", Run("guide", "compare"));
