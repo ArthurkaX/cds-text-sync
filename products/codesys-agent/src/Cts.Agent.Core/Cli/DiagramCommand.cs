@@ -13,11 +13,11 @@ using static Cts.Agent.JsonMap;
 
 namespace Cts.Cli
 {
-    // `cts diagram classes|calls|tasks|view`: mermaid diagrams of the sync
-    // folder's project, offline, from what `cts docs` reads: the class
-    // structure around a block, who calls whom from a task down, what the
-    // tasks share and how that changed, and a page that browses them all
-    // with the state machines.
+    // `cts diagram classes|calls|tasks|modules|view`: mermaid diagrams of
+    // the sync folder's project, offline, from what `cts docs` reads: the
+    // class structure around a block, who calls whom from a task down, what
+    // the tasks share and which folders use which, each with how it changed,
+    // and a page that browses them all with the state machines.
     internal static class DiagramCommand
     {
         const int ClassDepth = DiagramView.ClassDepth;
@@ -91,10 +91,30 @@ namespace Cts.Cli
             },
             new CliCommand
             {
+                Name = "diagram", Sub = "modules", Arguments = "[FOLDER]", ArgumentLimit = 1,
+                ArgumentHelp = "A folder: its objects and the folders each uses or is used by",
+                Summary = "Draw which folders of the project use which as a mermaid flowchart, and how that changed since a commit (offline)",
+                Description = "A mermaid flowchart of the sync folder's project: a node per folder right below its application (with all its "
+                    + "subfolders) and one for the application itself, a line from a folder whose code refers to another's objects saying how "
+                    + "many calls, globals and types it uses there, each counted once per object that uses it. Two folders that use each other "
+                    + "are red and counted as loops (a global list's variable of another folder's type ties nothing); CTS0107 reports the few "
+                    + "references that close a lopsided one. FOLDER draws that folder's objects and the folders each uses or is used by, so the "
+                    + "references to cut show one by one. --since REF draws the version of a commit, branch or tag in the same picture: what is "
+                    + "gone dotted and grey, what is new thick, the counts as they were, and lists the loops undone and the new ones; the work "
+                    + "tree and git's index stay as they are. Needs no IDE.",
+                Options = new[]
+                {
+                    CliOption.Text("--since", "since", "REF", "Draw this commit, branch or tag's version in the same picture"),
+                    Workspace,
+                },
+                LocalExecute = (options, host, work) => Modules(options, work), Build = Build,
+            },
+            new CliCommand
+            {
                 Name = "diagram", Sub = "view",
                 Summary = "Write every diagram of the project into one HTML page and open it (offline)",
                 Description = "One HTML file that browses the sync folder's project: the calls from each task and object, the classes around each "
-                    + "function block, structure and interface, what the tasks share (as cts diagram tasks draws it), and each state machine as the FSM window draws it, at the depths the other "
+                    + "function block, structure and interface, what the tasks share (as cts diagram tasks draws it), which folders use which (as cts diagram modules draws it), and each state machine as the FSM window draws it, at the depths the other "
                     + "diagram commands take. Pick on the left, drag to move, the wheel zooms, a click on a node goes to it. The page holds mermaid "
                     + "and every drawing, so it opens without a network and travels as one file. Written to --out (default: cts-diagrams in the "
                     + "temporary folder) and opened in the default browser, else Chrome or Edge, unless --no-open. Needs no IDE.",
@@ -128,16 +148,37 @@ namespace Cts.Cli
                 return Moved(new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count, ["moves"] = found, ["project_view"] = workspace.View }, moves);
             }
             if (string.IsNullOrEmpty(since)) return Moved(Tasks(TaskDiagram.Render(now, moves.Count > 0 ? current : null, name), workspace, name), moves);
-            // The earlier version stays on disk while it is drawn: its tasks are read from their XML then.
+            var data = Tasks(TaskDiagram.Render(now, Earlier(workspace, since, "tasks", TaskDiagram.Access), name), workspace, name);
+            data["since"] = since;
+            return Moved(data, moves);
+        }
+
+        static IDictionary<string, object> Modules(CliOptions options, string work)
+        {
+            var workspace = Resolve(options, work, "modules");
+            var name = options.Arguments.FirstOrDefault();
+            var since = options.Text("since");
+            var now = ModuleDiagram.Structure(Snapshot.Read(workspace.View));
+            var data = ModuleDiagram.Render(now, string.IsNullOrEmpty(since) ? null : Earlier(workspace, since, "modules", ModuleDiagram.Structure), name);
+            if (data == null) throw Failure("modules", "no folder of the project is named " + name);
+            data["diagram"] = "modules";
+            data["project_view"] = workspace.View;
+            if (!string.IsNullOrEmpty(since)) data["since"] = since;
+            return data;
+        }
+
+        // The project as a commit, branch or tag has it, read by *read*
+        // while that version is on disk: the tasks are read from their XML.
+        // The work tree and git's index stay as they are.
+        static T Earlier<T>(AnalyzeWorkspace workspace, string since, string kind, Func<Snapshot, T> read)
+        {
             var folder = Path.Combine(Path.GetTempPath(), "cts-diagram-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
             {
                 var relative = workspace.View.Substring(workspace.Root.TrimEnd('\\', '/').Length).Replace('\\', '/').Trim('/');
                 try { GitRepository.Extract(workspace.Root, since, relative, folder); }
-                catch (InvalidOperationException error) { throw Failure("tasks", error.Message); }
-                var data = Tasks(TaskDiagram.Render(now, TaskDiagram.Access(Snapshot.Read(folder)), name), workspace, name);
-                data["since"] = since;
-                return Moved(data, moves);
+                catch (InvalidOperationException error) { throw Failure(kind, error.Message); }
+                return read(Snapshot.Read(folder));
             }
             finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
         }
@@ -167,7 +208,7 @@ namespace Cts.Cli
             var known = ProjectInfo.Known().FirstOrDefault(entry => entry.Id == id && entry.Name.Length > 0);
             var project = known != null ? known.Name : Path.GetFileName(workspace.Root.TrimEnd('\\', '/'));
             var snapshot = Snapshot.Read(workspace.View);
-            var model = DiagramView.Model(project, ProjectDocs.Build(snapshot, name => name), TaskAccess.Roots(workspace.View), TaskDiagram.Access(snapshot), FsmCommand.Drawings(workspace.View));
+            var model = DiagramView.Model(project, ProjectDocs.Build(snapshot, name => name), TaskAccess.Roots(workspace.View), TaskDiagram.Access(snapshot), ModuleDiagram.Structure(snapshot), FsmCommand.Drawings(workspace.View));
             var file = Path.GetFullPath(options.Text("out") ?? Path.Combine(Path.GetTempPath(), "cts-diagrams", Unsafe.Replace(project, "_") + ".html"));
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             File.WriteAllText(file, DiagramView.Page(Template(), File.ReadAllText(mermaid), model), new UTF8Encoding(false));
@@ -176,14 +217,15 @@ namespace Cts.Cli
             {
                 ["diagram"] = "view", ["file"] = file, ["opened"] = opened, ["project_view"] = workspace.View,
                 ["classes"] = ((List<object>)model["classes"]).Count, ["roots"] = ((List<object>)model["roots"]).Count,
-                ["machines"] = ((List<object>)model["fsm"]).Count, ["shared"] = ((List<object>)model["tasks"]).Count, ["kb"] = new FileInfo(file).Length / 1024,
+                ["machines"] = ((List<object>)model["fsm"]).Count, ["shared"] = ((List<object>)model["tasks"]).Count,
+                ["folders"] = ((List<object>)model["folders"]).Count, ["kb"] = new FileInfo(file).Length / 1024,
             };
         }
 
         static Answer BuildView(IDictionary<string, object> data)
         {
             var answer = new Answer();
-            foreach (var key in new[] { "classes", "roots", "shared", "machines", "kb", "file" }) answer.Add(key, data[key]);
+            foreach (var key in new[] { "classes", "roots", "shared", "folders", "machines", "kb", "file" }) answer.Add(key, data[key]);
             if (!Equals(data["opened"], true)) answer.Detail("open " + Text(data, "file") + " in a browser");
             return answer;
         }
@@ -231,25 +273,26 @@ namespace Cts.Cli
         static Answer Build(IDictionary<string, object> data)
         {
             var answer = new Answer();
-            foreach (var key in new[] { "classes", "relations", "left_out", "tasks", "objects", "calls", "cut", "shared", "hazards", "since", "move", "hazards_before" })
+            foreach (var key in new[] { "classes", "relations", "left_out", "tasks", "folders", "objects", "calls", "cut", "shared", "links", "hazards", "loops", "since", "move", "hazards_before", "loops_before" })
                 if (data.ContainsKey(key)) answer.Add(key, data[key]);
             if (data.TryGetValue("moves", out var moves)) return Moves(answer, (List<object>)moves);
             var mermaid = Text(data, "mermaid");
             answer.Whole();
             var kind = Text(data, "diagram");
-            foreach (var change in new[] { "fixed", "new" })
+            foreach (var change in new[] { "loop", "fixed", "new" })
                 if (data.TryGetValue(change, out var hazards))
                     foreach (var hazard in (IEnumerable<object>)hazards) answer.Detail(change + ": " + hazard);
             if (mermaid.Length == 0)
                 return answer.Detail(kind == "classes" ? "no class extends or implements another: name one (cts diagram classes NAME) to see what it holds and who holds it"
                     : kind == "tasks" ? "no two tasks of one application share a global or run one program"
+                    : kind == "modules" ? "no code of one folder refers to an object of another"
                     : "nothing to start from: no task configuration and no program in the folder; --from names an object");
             answer.Detail(mermaid);
             // The lines drawn, a list of forty standing for forty.
             var edges = mermaid.Split('\n').Count(line => Arrow.IsMatch(line));
             if (mermaid.Length > MermaidLimit || edges > MermaidEdges)
                 answer.Detail("[WARN] " + mermaid.Length + " characters, " + edges + " lines: mermaid draws " + MermaidLimit + " characters and " + MermaidEdges + " lines by default; "
-                    + (kind == "classes" ? "name a class, or lower --depth" : kind == "tasks" ? "name a task or a GVL" : "start --from one task or object, or lower --depth"));
+                    + (kind == "classes" ? "name a class, or lower --depth" : kind == "tasks" ? "name a task or a GVL" : kind == "modules" ? "name a folder" : "start --from one task or object, or lower --depth"));
             return answer;
         }
 

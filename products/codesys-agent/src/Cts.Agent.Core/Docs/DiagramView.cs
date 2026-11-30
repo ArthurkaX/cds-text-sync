@@ -11,7 +11,7 @@ namespace Cts.Docs
     // mermaid and every call, class, task and FSM drawing of the project, so
     // it opens offline and travels as one file.  The viewer only lays the
     // drawings out; cts decides what each one shows (CallDiagram,
-    // ClassDiagram, TaskDiagram, FsmSvg).
+    // ClassDiagram, TaskDiagram, ModuleDiagram, FsmSvg).
     internal static class DiagramView
     {
         //: The depths the diagram commands draw by default, where the page opens too.
@@ -31,8 +31,8 @@ namespace Cts.Docs
 
         // What the page shows of the project *project*: its classes and the
         // objects that call, each drawn at each depth, what its tasks share,
-        // and its machines.
-        internal static Dictionary<string, object> Model(string project, List<DocSymbol> symbols, Dictionary<string, List<string>> tasks, TaskAccess access, List<KeyValuePair<string, string>> machines)
+        // which folders use which, and its machines.
+        internal static Dictionary<string, object> Model(string project, List<DocSymbol> symbols, Dictionary<string, List<string>> tasks, TaskAccess access, ProjectStructure structure, List<KeyValuePair<string, string>> machines)
         {
             var diagrams = new Dictionary<string, object>(StringComparer.Ordinal);
             diagrams["classes||0"] = ClassDiagram.Render(symbols, null, 1)["mermaid"];
@@ -66,6 +66,9 @@ namespace Cts.Docs
             diagrams["tasks||0"] = TaskDiagram.Render(access, null, null)["mermaid"];
             var shared = TaskDiagram.Entries(access);
             foreach (Dictionary<string, object> entry in shared) diagrams["tasks|" + entry["name"] + "|0"] = TaskDiagram.Render(access, null, (string)entry["name"])["mermaid"];
+            diagrams["folders||0"] = ModuleDiagram.Render(structure, null, null)["mermaid"];
+            var folders = ModuleDiagram.Entries(structure);
+            foreach (Dictionary<string, object> entry in folders) diagrams["folders|" + entry["name"] + "|0"] = ModuleDiagram.Render(structure, null, (string)entry["name"])["mermaid"];
             return new Dictionary<string, object>
             {
                 ["project"] = project,
@@ -75,6 +78,7 @@ namespace Cts.Docs
                 ["classes"] = classes,
                 ["roots"] = roots,
                 ["tasks"] = shared,
+                ["folders"] = folders,
                 ["fsm"] = machines.Select(machine => (object)new Dictionary<string, object> { ["name"] = machine.Key, ["svg"] = machine.Value }).ToList(),
                 ["diagrams"] = diagrams,
             };

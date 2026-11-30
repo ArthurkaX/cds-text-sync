@@ -266,6 +266,9 @@ namespace Cts.Agent.Tests
                     prefix = Regex.IsMatch(Regex.Replace(segment, @"(?m)^\s*//.*$", "").TrimStart(), @"^VAR(?:_[A-Z_]+)?\b", RegexOptions.IgnoreCase)
                         ? "PROGRAM Snippet\n" : "PROGRAM Snippet\nVAR\nEND_VAR\nIMPLEMENTATION\n";
                 if (owner.Success && Regex.IsMatch(segment, @"^\s*METHOD\b", RegexOptions.IgnoreCase | RegexOptions.Multiline)) stem = owner.Groups[1].Value + "." + stem;
+                // A cts:folder NAME comment puts the object in that folder of the project.
+                var folder = Regex.Match(segment, @"//\s*cts:folder\s+(\S+)", RegexOptions.IgnoreCase);
+                if (folder.Success) stem = folder.Groups[1].Value + "/" + stem;
                 files[stem + ".st"] = prefix + segment;
                 lineBases[stem + ".st"] = text.Substring(0, segments[index].Item1).Count(c => c == '\n') - prefix.Count(c => c == '\n');
             }
@@ -289,10 +292,27 @@ namespace Cts.Agent.Tests
                 foreach (var unit in snapshot.Units) if (lineBases.TryGetValue(unit.SourcePath, out var lineBase)) unit.LineBase = lineBase;
                 var candidates = snapshot.Units.Where(unit => lineBases.ContainsKey(unit.SourcePath)).ToList();
                 var target = candidates.FirstOrDefault(unit => Kinds.IsCallable(unit.Kind)) ?? candidates.First();
-                var context = new RuleContext(snapshot, new AnalyzeConfig()) { Active = rule };
+                var context = new RuleContext(snapshot, Configured(rule, text)) { Active = rule };
                 return (rule.PerUnit ? rule.Check(target, context) : rule.Check(context)).ToList();
             }
             finally { if (tasks.Count > 0) Directory.Delete(root, true); }
+        }
+
+        // The settings an example names with // cts:option NAME=VALUE (an
+        // integer), as a project's cds-text-sync.json would set them.
+        static AnalyzeConfig Configured(Rule rule, string text)
+        {
+            var options = Regex.Matches(text, @"//\s*cts:option\s+(\w+)=(\d+)", RegexOptions.IgnoreCase).Cast<Match>().ToList();
+            if (options.Count == 0) return new AnalyzeConfig();
+            var folder = Path.Combine(Path.GetTempPath(), "cts-options-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                File.WriteAllText(Path.Combine(folder, "cds-text-sync.json"), "{\"analyze\": {\"rules\": {\"" + rule.Id + "\": {\"options\": {"
+                    + string.Join(", ", options.Select(m => "\"" + m.Groups[1].Value + "\": " + m.Groups[2].Value)) + "}}}}}");
+                return AnalyzeConfig.Load(folder, RuleCatalog.Ids);
+            }
+            finally { Directory.Delete(folder, true); }
         }
 
         // A task object's XML file as the export writes it, under

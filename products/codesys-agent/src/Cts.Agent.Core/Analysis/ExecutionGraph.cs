@@ -54,6 +54,14 @@ namespace Cts.Analysis
         static readonly Regex NamedArgument = new Regex(@"^(?<parameter>[A-Za-z_]\w*)\s*:=\s*(?<value>.*)$", RegexOptions.Singleline);
         static readonly Regex Variable = new Regex(@"^(?<name>[A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*|\s*\[[^\]]*\])*$");
 
+        // Where unit calls a project object: its key and the call's offset.
+        internal IEnumerable<Tuple<string, int>> CallSites(Unit unit)
+        {
+            var key = Key(unit.QualifiedName);
+            if (!Calls.TryGetValue(key, out var callees) || !Sites.TryGetValue(key, out var sites)) return Enumerable.Empty<Tuple<string, int>>();
+            return sites.Where(site => callees.Contains(site.Item1)).Select(site => Tuple.Create(site.Item1, site.Item2));
+        }
+
         // The variables unit hands to a project callee's VAR_IN_OUT (not
         // CONSTANT), whole or a member or element of one: the callee may
         // change them (Logger(io := table), Copy(table[1])).

@@ -208,6 +208,73 @@ namespace Cts.Agent.Tests
             finally { Directory.Delete(root, true); }
         }
 
+        [Fact]
+        public void A_module_diagram_draws_which_folders_use_which_and_since_a_commit_what_a_fix_untied()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-modules-" + Path.GetRandomFileName());
+            try
+            {
+                var project = Path.Combine(root, "project-view");
+                AnalyzeTests.WriteTask(project, "MainTask", 1, new[] { "MAIN" });
+                void Write(string name, string text)
+                {
+                    var path = Path.Combine(project, "Device", "PLC Logic", "Application", name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    File.WriteAllText(path, text);
+                }
+                Write("MAIN.st", "PROGRAM MAIN\nVAR\n    fbConveyor : FB_Conveyor;\nEND_VAR\n// --- implementation ---\nfbConveyor();\n");
+                Write("Conveyor/FB_Conveyor.st", "FUNCTION_BLOCK FB_Conveyor\nVAR\n    rSpeed, rLoad : REAL;\nEND_VAR\n// --- implementation ---\nrSpeed := F_Scale(1);\nrLoad := F_Limit(rSpeed);\n");
+                Write("Conveyor/GVL_Conveyor.st", "VAR_GLOBAL\n    rGain : REAL;\nEND_VAR\n");
+                Write("Common/F_Scale.st", "FUNCTION F_Scale : REAL\nVAR_INPUT\n    nRaw : INT;\nEND_VAR\n// --- implementation ---\nF_Scale := INT_TO_REAL(nRaw) * GVL_Conveyor.rGain;\n");
+                Write("Common/F_Limit.st", "FUNCTION F_Limit : REAL\nVAR_INPUT\n    rIn : REAL;\nEND_VAR\n// --- implementation ---\nF_Limit := rIn;\n");
+                var (code, output, _) = CliTests.RunLocal("diagram", "modules", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains("ok diagram-modules folders=3 links=3 loops=1", output);
+                Assert.Contains("loop: 'Common' and 'Conveyor' use each other (1 and 2 references)", output);
+                Assert.Contains("    n1[[\"Application<br>1 object\"]]", output);
+                Assert.Contains("    n2[/\"Common<br>2 objects\"/]", output);
+                // MAIN holds and calls the conveyor: the application ties no loop.
+                Assert.Contains("    n1 -->|\"calls 1, types 1\"| n3", output);
+                Assert.Contains("    n2 -->|\"globals 1\"| n3", output);
+                Assert.Contains("    n3 -->|\"calls 2\"| n2", output);
+                Assert.Contains("    linkStyle 1,2 stroke:#c62828", output);
+                (_, output, _) = CliTests.RunLocal("diagram", "modules", "common", "--workspace", root);
+                Assert.Contains("ok diagram-modules folders=1 objects=2 links=3 loops=1", output);
+                Assert.Contains("    subgraph n1[\"Common\"]", output);
+                Assert.Contains("        n3[\"F_Scale\"]", output);
+                // Only the one reference that closes the loop is red.
+                Assert.Contains("    n3 -->|\"globals 1\"| n4", output);
+                Assert.Contains("    n4 -->|\"calls 1\"| n3", output);
+                Assert.Contains("    linkStyle 0 stroke:#c62828", output);
+
+                Git(root, "init -q");
+                Git(root, "add -A");
+                Git(root, "-c user.name=Fixture -c user.email=fixture@localhost commit -qm first");
+                // The fix: the gain is handed in.
+                Write("Common/F_Scale.st", "FUNCTION F_Scale : REAL\nVAR_INPUT\n    nRaw : INT;\n    rGain : REAL;\nEND_VAR\n// --- implementation ---\nF_Scale := INT_TO_REAL(nRaw) * rGain;\n");
+                (code, output, _) = CliTests.RunLocal("diagram", "modules", "--since", "HEAD", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains("ok diagram-modules folders=3 links=2 loops=0 since=HEAD loops_before=1", output);
+                Assert.Contains("fixed: 'Common' and 'Conveyor' use each other (1 and 2 references)", output);
+                Assert.Contains("    n2 -.->|\"was globals 1\"| n3", output);
+                Assert.Contains("    linkStyle 1 stroke:#9e9e9e", output);
+                Assert.DoesNotContain("loop:", output);
+                // git's own index is as it was: nothing staged.
+                Assert.Equal("", GitRepository.Run(root, "diff --cached --name-only").Trim());
+                (code, _, var error) = CliTests.RunLocal("diagram", "modules", "Nothing", "--workspace", root);
+                Assert.Equal(1, code);
+                Assert.Contains("no folder of the project is named Nothing", error);
+                var page = Path.Combine(root, "page.html");
+                (code, output, _) = CliTests.RunLocal("diagram", "view", "--out", page, "--no-open", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" folders=2 ", output);
+                var html = File.ReadAllText(page);
+                Assert.Contains("{\"name\":\"Common\",\"objects\":2,\"loops\":0}", html);
+                Assert.Contains("\"folders|Conveyor|0\":\"flowchart LR", html);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
         static void Git(string folder, string args) => GitRepository.Run(folder, args);
 
         [Fact]
@@ -224,6 +291,8 @@ namespace Cts.Agent.Tests
             Assert.Contains("\"calls|MainTask|3\":\"flowchart TD", html);
             Assert.Contains("\"classes|FB_Line|1\":\"classDiagram", html);
             Assert.Contains("\"tasks||0\":", html);
+            // Everything lies in the application: no folder to draw.
+            Assert.Contains("\"folders\":[]", html);
             // A caller counts the project's objects it calls.
             Assert.Contains("{\"name\":\"MAIN\",\"kind\":\"PROGRAM\",\"calls\":2}", html);
             // Every "<" escaped: no text in the data can close the script it sits in.

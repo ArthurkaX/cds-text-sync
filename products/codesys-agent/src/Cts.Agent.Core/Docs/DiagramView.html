@@ -67,6 +67,7 @@
       <button data-mode="calls">Calls</button>
       <button data-mode="classes">Classes</button>
       <button data-mode="tasks">Tasks</button>
+      <button data-mode="folders">Folders</button>
       <button data-mode="fsm">FSM</button>
     </div>
     <input id="filter" placeholder="Filter by name  ( / )" autocomplete="off" spellcheck="false">
@@ -100,7 +101,7 @@ const KINDS = {
   tasks: ["TASK", "GVL"],
 };
 const SHORT = { TASK: "task", PROGRAM: "prg", FUNCTION_BLOCK: "fb", FUNCTION: "fun", STRUCT: "struct", INTERFACE: "itf", UNION: "union", GVL: "gvl" };
-const MODES = ["calls", "classes", "tasks", "fsm"];
+const MODES = ["calls", "classes", "tasks", "folders", "fsm"];
 const dark = matchMedia("(prefers-color-scheme: dark)").matches;
 let dirChoice = null, dirShown = "TD", drawing = 0;
 let state = { mode: "calls", name: "", depth: 3 }, hidden = new Set(), vb = null, base = null;
@@ -134,7 +135,7 @@ addEventListener("keydown", e => {
 canvasEvents();
 fromHash();
 
-function count(mode) { return mode === "calls" ? data.roots.length : mode === "classes" ? data.classes.length : mode === "tasks" ? data.tasks.length : data.fsm.length; }
+function count(mode) { return mode === "calls" ? data.roots.length : mode === "classes" ? data.classes.length : mode === "tasks" ? data.tasks.length : mode === "folders" ? data.folders.length : data.fsm.length; }
 function opens(mode) { return data.opens[mode] || 0; }
 
 function fromHash() {
@@ -156,6 +157,8 @@ function items() {
   if (state.mode === "fsm") return data.fsm.map(f => ({ name: f.name, kind: "", note: "" }));
   if (state.mode === "tasks") return [{ name: "", kind: "", note: "", label: "All tasks" }]
     .concat(data.tasks.map(t => ({ name: t.name, kind: t.kind, note: t.hazards ? t.hazards + (t.hazards === 1 ? " hazard" : " hazards") : "" })));
+  if (state.mode === "folders") return [{ name: "", kind: "", note: "", label: "All folders" }]
+    .concat(data.folders.map(f => ({ name: f.name, kind: "", note: f.objects + (f.objects === 1 ? " object" : " objects") + (f.loops ? " · " + f.loops + (f.loops === 1 ? " loop" : " loops") : "") })));
   if (state.mode === "classes") return [{ name: "", kind: "", note: "", label: "Inheritance (whole project)" }]
     .concat(data.classes.map(c => ({ name: c.name, kind: c.kind, note: c.relations ? c.relations + " rel" : "" })));
   return [{ name: "", kind: "", note: "", label: data.roots.some(r => r.kind === "TASK") ? "All tasks" : "All programs" }]
@@ -176,7 +179,7 @@ function list() {
   $("list").querySelector(".on")?.scrollIntoView({ block: "nearest" });
 }
 
-function key() { return state.mode + "|" + state.name + "|" + (state.mode === "classes" && !state.name || state.mode === "tasks" ? 0 : state.depth); }
+function key() { return state.mode + "|" + state.name + "|" + (state.mode === "classes" && !state.name || state.mode === "tasks" || state.mode === "folders" ? 0 : state.depth); }
 
 async function render() {
   const mine = ++drawing;
@@ -211,6 +214,8 @@ async function render() {
       if (mine !== drawing) return;
     } else if (state.mode === "tasks") {
       $("empty").textContent = "No two tasks of one application share a global or run one program";
+    } else if (state.mode === "folders") {
+      $("empty").textContent = "No code of one folder refers to an object of another";
     } else if (state.mode === "classes") {
       $("empty").textContent = state.name ? "Pick a class on the left" : "No class extends or implements another: pick one on the left to see what it holds and who holds it";
     } else $("empty").textContent = data.roots.length ? "Pick a task or an object on the left" : "Nothing calls anything: no task configuration and no program with calls in the folder";
@@ -264,6 +269,7 @@ function title() {
   if (state.mode === "fsm") return state.name || "FSM";
   if (state.mode === "classes") return state.name ? "cts diagram classes " + state.name + " --depth " + state.depth : "cts diagram classes";
   if (state.mode === "tasks") return "cts diagram tasks" + (state.name ? " " + state.name : "");
+  if (state.mode === "folders") return "cts diagram modules" + (state.name ? " " + state.name : "");
   return "cts diagram calls" + (state.name ? " --from " + state.name : "") + " --depth " + state.depth;
 }
 
@@ -390,6 +396,11 @@ function canvasEvents() {
     const g = p.target.closest && p.target.closest(".node, g[id^='classId-']");
     const name = g && nodeName(g, e);
     if (state.mode === "tasks") { if (name && name !== state.name && data.tasks.some(t => t.name === name)) go({ name }); return; }
+    if (state.mode === "folders") {
+      if (name && name !== state.name && data.folders.some(f => f.name === name)) go({ name });
+      else if (name && data.classes.some(cl => cl.name === name)) go({ mode: "classes", name, depth: opens("classes") });
+      return;
+    }
     if (name && name !== state.name && (data.roots.some(r => r.name === name) || data.classes.some(cl => cl.name === name)))
       go(state.mode === "calls" && !data.roots.some(r => r.name === name) ? { mode: "classes", name, depth: opens("classes") } : { name });
   });

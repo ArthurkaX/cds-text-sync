@@ -16,7 +16,8 @@
     "Put it on the PLC: cts build -> cts download; skip cts import when cts compare is clean (cts guide deploy).",
     "Record how the plant runs, then analyse it: cts trend set VAR ... -> cts import -> cts build -> cts download -> cts trend on; later cts trend pull -> cts trend query SQL (cts guide trend).",
     "Catch what happens now, before and after a fault: cts connect -> cts trace set VAR ... --trigger VAR -> cts trace start -> cts trace pull --wait N (cts guide trace).",
-    "Untangle what two tasks share: cts diagram tasks -> cts diagram tasks --moves -> cts diagram tasks --move CODE=TASK -> change the code -> cts diagram tasks --since HEAD (cts guide tasks)."
+    "Untangle what two tasks share: cts diagram tasks -> cts diagram tasks --moves -> cts diagram tasks --move CODE=TASK -> change the code -> cts diagram tasks --since HEAD (cts guide tasks).",
+    "Untangle the folders: cts diagram modules -> cts diagram modules FOLDER -> move the object or hand in what it reaches for -> cts diagram modules --since HEAD (cts guide structure)."
   ],
   "topics": [
     { "topic": "workflow", "summary": "Operating rules: state model, safety, git, mutation scope, reporting." },
@@ -32,6 +33,7 @@
     { "topic": "dialog", "summary": "Read the modal IDE dialog, and answer it without a click." },
     { "topic": "trend", "summary": "Record variables on the PLC in a task's cycle, pull them to this PC and ask them with SQL." },
     { "topic": "tasks", "summary": "Find what two tasks share that goes wrong, weigh the moves that fix it, and check the change before and after." },
+    { "topic": "structure", "summary": "Find folders that use each other, globals written from many places and hard-to-follow code, and check the change before and after." },
     { "topic": "trace", "summary": "Record variables on the PLC for a moment, around a trigger, and read the samples into a CSV with a summary." }
   ]
 }

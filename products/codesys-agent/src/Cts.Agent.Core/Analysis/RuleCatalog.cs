@@ -110,6 +110,9 @@ namespace Cts.Analysis
             new CTS0102(),
             new CTS0103(),
             new CTS0104(),
+            new CTS0105(),
+            new CTS0106(),
+            new CTS0107(),
         };
     }
 }

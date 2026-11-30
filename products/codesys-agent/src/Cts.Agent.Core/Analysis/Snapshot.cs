@@ -58,6 +58,9 @@ namespace Cts.Analysis
 
         Section _body, _declarationSection;
         Match _header;
+
+        // The unit as code names it: FB_Log, FB_Log.Save.
+        internal string Display() => OwnerName != null ? Snapshot.LastSegment(OwnerName) + "." + Snapshot.LastSegment(QualifiedName) : Snapshot.LastSegment(QualifiedName);
         List<VarBlock> _varBlocks;
         Block _tree;
         Dut _dut;

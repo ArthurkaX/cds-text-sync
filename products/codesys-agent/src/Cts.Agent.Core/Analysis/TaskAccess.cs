@@ -70,7 +70,7 @@ namespace Cts.Analysis
         internal string Sites(IEnumerable<PlcTask> tasks, Func<GlobalAccess, bool> which) =>
             TaskAccess.List(tasks.Select(task =>
             {
-                var code = ByTask[task].Where(which).Select(access => TaskAccess.Display(access.Unit)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var code = ByTask[task].Where(which).Select(access => access.Unit.Display()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 return "'" + task.Name + "' (" + string.Join(", ", code.Take(3)) + (code.Count > 3 ? " and " + (code.Count - 3) + " more" : "") + ")";
             }));
     }
@@ -175,7 +175,7 @@ namespace Cts.Analysis
                     ?? throw new InvalidOperationException("no task is named " + move.Task);
                 var mates = Tasks.Where(task => task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase)).ToList();
                 var key = _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)
-                        && (Display(unit).Equals(move.Code, StringComparison.OrdinalIgnoreCase) || unit.QualifiedName.Equals(move.Code, StringComparison.OrdinalIgnoreCase)))
+                        && (unit.Display().Equals(move.Code, StringComparison.OrdinalIgnoreCase) || unit.QualifiedName.Equals(move.Code, StringComparison.OrdinalIgnoreCase)))
                     .Select(unit => ExecutionGraph.Key(unit.QualifiedName)).FirstOrDefault(found => mates.Any(task => task.Reached.Contains(found)))
                     ?? throw new InvalidOperationException("no task of " + to.Name + "'s application runs " + move.Code);
                 foreach (var task in tasks.Where(task => task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase)))
@@ -212,7 +212,7 @@ namespace Cts.Analysis
                     foreach (var unit in code.Distinct())
                         foreach (var to in involved.Where(task => task != from && tried.Add(task.Application + "\n" + unit.Id + "\n" + task.Name)))
                         {
-                            var move = new TaskMove { Code = Display(unit), Task = to.Name, Application = to.Application, To = to };
+                            var move = new TaskMove { Code = unit.Display(), Task = to.Name, Application = to.Application, To = to };
                             var moved = With(new[] { move });
                             var after = ByKey(moved);
                             move.Fixed = before.Where(pair => !after.ContainsKey(pair.Key)).Select(pair => pair.Value).ToList();
@@ -348,10 +348,6 @@ namespace Cts.Analysis
 
         // The tasks that run unit.
         internal List<PlcTask> Running(Unit unit) => Tasks.Where(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName))).ToList();
-
-        // A unit as code names it: FB_Log, FB_Log.Save.
-        internal static string Display(Unit unit) =>
-            unit.OwnerName != null ? Snapshot.LastSegment(unit.OwnerName) + "." + Snapshot.LastSegment(unit.QualifiedName) : Snapshot.LastSegment(unit.QualifiedName);
 
         // "a", "a and b", "a, b and c".
         internal static string List(IEnumerable<string> items)

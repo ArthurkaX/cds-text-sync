@@ -304,7 +304,8 @@ pull request, or as one page to browse:
 cts diagram classes FB_Conveyor     # what it extends, implements, holds and refers to
 cts diagram calls --from MainTask   # the task's programs and what they call
 cts diagram tasks --since main      # what the tasks share, and how that changed since main
-cts diagram view                    # every call, class, task and state machine drawing in one HTML page
+cts diagram modules --since main    # which folders use which, and the loops a change undid
+cts diagram view                    # every call, class, task, folder and state machine drawing in one HTML page
 ```
 
 `cts diagram tasks` draws each task and each GVL whose variables one task
@@ -316,6 +317,13 @@ structure before and after a refactoring. `--moves` lists which block, method
 or program to run in which other task to take hazards away, and
 `--move FB_Log=TaskFast` draws the result before any code changes;
 `cts guide tasks` is the whole recipe.
+
+`cts diagram modules` draws each folder of the application and what its code
+uses of another: calls, globals and types. Two folders that use each other are
+red; named, one folder is drawn object by object, and only the few references
+that close a loop are red. The rules CTS0105-CTS0107 report hard-to-follow
+code, globals written from many places and those references;
+`cts guide structure` is the recipe.
 
 The page opens in the browser and needs no network: pick a task, a class or a
 state machine on the left, drag and zoom the drawing, click a node to go to it.
