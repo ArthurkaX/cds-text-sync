@@ -439,6 +439,17 @@ namespace Cts.Analysis
                     var writing = new List<PlcTask>();
                     var readers = new List<PlcTask>();
                     bool Whole(GlobalAccess access) => Structured(parts[access].Item2) != null;
+                    // A BOOL flag set or cleared by a literal is an event of
+                    // its own (a request, its acknowledgement), not part of
+                    // one update: a mix of old and new flags is a state the
+                    // events reach in another order. Unless an arm of the
+                    // code stores another value in another part the reader
+                    // takes too: a mode switched (xAuto := TRUE; xManual :=
+                    // FALSE;), or data and the flag that says it is valid.
+                    bool Literal(GlobalAccess write) => GlobalAccessIndex.Flag(write.Constant) != null && Boolean(Resolved(parts[write].Item2));
+                    string Arm(GlobalAccess write) => write.Unit.Tree.PathTo(write.Offset, write.Unit.Body.At(write.Unit.Body.Text.Length));
+                    bool Event(GlobalAccess write, IEnumerable<GlobalAccess> own) => Literal(write) && own.All(other => other == write || Arm(other) != Arm(write)
+                        || parts[other].Item1.Equals(parts[write].Item1, StringComparison.OrdinalIgnoreCase) || Literal(other) && GlobalAccessIndex.Flag(other.Constant) == GlobalAccessIndex.Flag(write.Constant));
                     foreach (var a in tasks)
                         foreach (var b in tasks.Where(b => b != a))
                         {
@@ -446,7 +457,8 @@ namespace Cts.Analysis
                             foreach (var writer in shared.ByTask[a].Where(access => access.Write).GroupBy(access => access.Unit))
                                 foreach (var reader in shared.ByTask[b].Where(access => !access.Write && !_displays.Shown(access)).GroupBy(access => access.Unit))
                                 {
-                                    var met = writer.SelectMany(write => reader.Where(read => Meet(write, read)).Select(read => Tuple.Create(write, read))).ToList();
+                                    var seen = writer.Where(write => reader.Any(read => Meet(write, read))).ToList();
+                                    var met = seen.Where(write => !Event(write, seen)).SelectMany(write => reader.Where(read => Meet(write, read)).Select(read => Tuple.Create(write, read))).ToList();
                                     int Parts(IEnumerable<GlobalAccess> accesses) => accesses.Select(access => parts[access].Item1).Distinct(StringComparer.OrdinalIgnoreCase).Count();
                                     // Copied whole, a part takes in all it
                                     // holds of the other side at once.
@@ -622,7 +634,7 @@ namespace Cts.Analysis
         // piece, and a single byte is read whole.
         bool Under(Tuple<string, string, string> write, Tuple<string, string, string> read)
         {
-            if (write.Item3 == null || write.Item2 == null || Flag(write.Item2) || read.Item2 != null && Flag(read.Item2)) return false;
+            if (write.Item3 == null || write.Item2 == null || Boolean(write.Item2) || Boolean(read.Item2)) return false;
             if (read.Item3 != null && Step.Match(write.Item3).Value.Equals(Step.Match(read.Item3).Value, StringComparison.OrdinalIgnoreCase)
                 && (!GlobalAccessIndex.Overlap(write.Item3, read.Item3) || GlobalAccessIndex.Holds(write.Item3, read.Item3))) return false;
             var wide = read.Item2 == null ? null : IecTypes.Bytes(Resolved(read.Item2) ?? "");
@@ -631,7 +643,7 @@ namespace Cts.Analysis
             return Structured(write.Item2) != null || narrow != null && (wide == null || narrow < wide);
         }
 
-        static bool Flag(string type) => type.Trim().Equals("BOOL", StringComparison.OrdinalIgnoreCase);
+        static bool Boolean(string type) => type != null && type.Trim().Equals("BOOL", StringComparison.OrdinalIgnoreCase);
 
         // The type an alias stands for, or the type itself.
         string Resolved(string type)

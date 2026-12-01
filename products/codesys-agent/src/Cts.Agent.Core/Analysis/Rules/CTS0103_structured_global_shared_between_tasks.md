@@ -16,7 +16,12 @@ application reads, where the read can take in part old and part new values:
   other side.
 
 A read of one `INT` field, or a write of one, sees the field whole, and so do
-flags set by different code: each is a value of its own. A variable whose
+flags set by different code: each is a value of its own. A `BOOL` part set or
+cleared with a literal is an event of its own too (a request, its
+acknowledgement, requests cleared once served), unless the same arm of the
+code stores another value in another part the reader takes too: a mode
+switched (`xAuto := TRUE; xManual := FALSE;`) or data and the flag that says
+it is valid stay one update. A variable whose
 type is a number or a word is never reported, its bits included; two members
 of one union are one part. A member of a union read as a value wider than
 the pieces another member is written in (a `REAL` over bytes written one by

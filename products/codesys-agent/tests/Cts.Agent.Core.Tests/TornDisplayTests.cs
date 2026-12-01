@@ -8,7 +8,8 @@ using Xunit;
 namespace Cts.Agent.Tests
 {
     // What CTS0103 takes as a torn read: a value a union holds built from
-    // several pieces, and no read whose value only reaches a display.
+    // several pieces, no read whose value only reaches a display, and no
+    // flags set or cleared each on its own.
     public class TornDisplayTests
     {
         static readonly (string, string[])[] Two = { ("TaskFast", new[] { "Fast" }), ("TaskSlow", new[] { "Slow" }) };
@@ -88,6 +89,28 @@ namespace Cts.Agent.Tests
             Assert.Single(Find("CTS0103", Programs(gvl, count, "FOR i := 1 TO 2 DO\n    GVL.aShown[i] := GVL.aStats[i];\nEND_FOR\nF_Save(ADR(GVL.aShown));\n", stats,
                 ("F_Save.st", "FUNCTION F_Save : BOOL\nVAR_INPUT\n    p : POINTER TO BYTE;\nEND_VAR\n// --- implementation ---\n"))));
             Assert.Single(Find("CTS0103", Programs(gvl, count, "MEMCPY(ADR(GVL.aShown), ADR(GVL.aStats), SIZEOF(GVL.aStats));\n", stats)));
+        }
+
+        const string Requests = "TYPE ST_Req :\nSTRUCT\n    xStart : BOOL;\n    xStop : BOOL;\n    nSpeed : INT;\nEND_STRUCT\nEND_TYPE\n";
+
+        [Fact]
+        public void Flags_each_set_or_cleared_under_their_own_condition_are_events_not_one_update()
+        {
+            var req = ("ST_Req.st", Requests);
+            const string gvl = "    aReq : ARRAY[1..2] OF ST_Req;\n";
+            const string uses = "i := BOOL_TO_INT(GVL.aReq[1].xStart OR GVL.aReq[2].xStart OR GVL.aReq[1].xStop);\n";
+            Assert.Empty(Find("CTS0103", Programs(gvl, "IF x > 1 THEN\n    GVL.aReq[1].xStart := TRUE;\nEND_IF\nIF x > 2 THEN\n    GVL.aReq[2].xStart := TRUE;\nEND_IF\n"
+                + "IF x > 3 THEN\n    GVL.aReq[1].xStop := TRUE;\nEND_IF\n", uses, req)));
+            // Requests cleared together once served are still events.
+            Assert.Empty(Find("CTS0103", Programs(gvl, "GVL.aReq[1].xStart := FALSE;\nGVL.aReq[2].xStart := FALSE;\nGVL.aReq[1].xStop := FALSE;\n", uses, req)));
+            // So are flags next to a number the reader does not take.
+            Assert.Empty(Find("CTS0103", Programs(gvl, "GVL.aReq[1].nSpeed := i;\nGVL.aReq[1].xStart := FALSE;\nGVL.aReq[2].xStart := FALSE;\n", uses, req)));
+            // A mode switched in one arm, a number with its flag, or a flag
+            // that copies a value is one update.
+            Assert.Single(Find("CTS0103", Programs(gvl, "IF x > 1 THEN\n    GVL.aReq[1].xStart := TRUE;\n    GVL.aReq[1].xStop := FALSE;\nEND_IF\n", uses, req)));
+            Assert.Single(Find("CTS0103", Programs(gvl, "IF x > 1 THEN\n    GVL.aReq[1].nSpeed := 5;\n    GVL.aReq[1].xStart := TRUE;\nEND_IF\n",
+                "IF GVL.aReq[1].xStart THEN\n    i := GVL.aReq[1].nSpeed;\nEND_IF\n", req)));
+            Assert.Single(Find("CTS0103", Programs(gvl, "GVL.aReq[1].xStart := x > 1;\nGVL.aReq[1].xStop := x > 2;\n", uses, req)));
         }
 
         const string Row = "TYPE ST_Row :\nSTRUCT\n    stStats : ST_Stats;\n    sText : STRING;\n    nAt : INT;\nEND_STRUCT\nEND_TYPE\n";
