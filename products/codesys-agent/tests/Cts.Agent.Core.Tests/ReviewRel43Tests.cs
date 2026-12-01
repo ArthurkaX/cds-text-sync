@@ -139,6 +139,16 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_callee_storing_one_value_written_two_ways_stores_one_literal()
+        {
+            var files = Programs("    nMode : INT;\n", "F_Zero(io := GVL.nMode);\n", "GVL.nMode := 0;\n",
+                InOut("F_Zero", "IF io > 5 THEN\n    io := 0;\nELSE\n    io := 16#0;\nEND_IF"));
+            Assert.Empty(Find("CTS0102", files));
+            files["F_Zero.st"] = files["F_Zero.st"].Replace("16#0", "1");
+            Assert.Single(Find("CTS0102", files));
+        }
+
+        [Fact]
         public void A_handshake_sees_a_flag_however_its_value_is_written()
         {
             var files = Programs("    xCall : BOOL;\n", "IF GVL.xCall THEN\n    GVL.xCall := BOOL#0;\nEND_IF\n", "IF x > 0 THEN\n    GVL.xCall := 16#1;\nEND_IF\n");

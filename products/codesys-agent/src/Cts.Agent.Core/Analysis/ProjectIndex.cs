@@ -385,7 +385,7 @@ namespace Cts.Analysis
             internal string Stored(string part)
             {
                 var held = Writes.Where(write => Holds(part, write.Part)).ToList();
-                var literals = held.Select(write => write.Literal).Distinct().ToList();
+                var literals = held.Select(write => write.Literal == null ? null : Value(write.Literal)).Distinct().ToList();
                 return held.All(write => write.Part.Equals(part, StringComparison.OrdinalIgnoreCase)) && literals.Count == 1 ? literals[0] : null;
             }
 
