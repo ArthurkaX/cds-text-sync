@@ -148,6 +148,8 @@ namespace Cts.Agent.Tests
                 Assert.Contains("    n2 -->|\"reads 1 (was writes 2, reads 1)\"| n3", output);
                 // git's own index is as it was: nothing staged.
                 Assert.Equal("", GitRepository.Run(root, "status --porcelain -- project-view/GVL.st").Trim());
+                // The index the older version was read through is gone.
+                Assert.Empty(Directory.GetFiles(Path.Combine(root, ".git", "cts")));
                 (code, _, var error) = CliTests.RunLocal("diagram", "tasks", "--since", "nowhere", "--workspace", root);
                 Assert.Equal(1, code);
                 Assert.Contains("nowhere names no commit, branch or tag here", error);

@@ -10,7 +10,12 @@ What a task runs is its programs from the task configuration and everything
 their code calls: function blocks (by type, whichever instance), methods,
 actions and functions. Each task in the message lists the code that writes.
 
-A write passed through a `VAR_IN_OUT`, a pointer or a reference is not seen,
+Only a part both tasks write counts: one task that writes `stCmd.xStart` and
+another that writes `stCmd.xStop` share nothing, while two `BIT` fields or two
+bits of one word are one write. Elements with different numbers (`a[1]`,
+`a[2]`) are apart; an element with any other index (`a[i]`) may be any one.
+A write that a block's output (`fb(Q => GVL.x)`) makes counts. A write
+passed through `ADR`, a `VAR_IN_OUT`, a pointer or a reference is not seen,
 nor a property's code. A program that two tasks run is reported once, by
 CTS0104, not here for each variable it writes.
 

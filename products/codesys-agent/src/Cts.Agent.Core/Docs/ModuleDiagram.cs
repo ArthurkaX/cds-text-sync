@@ -160,12 +160,14 @@ namespace Cts.Docs
         // and the folders they touch.
         static Version Read(ProjectStructure structure, string folder)
         {
+            // The folder as named, in the case of either version.
+            bool Same(string path, string named) => path.Equals(named, StringComparison.OrdinalIgnoreCase);
             var version = new Version();
             var sizes = structure.Folders().ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
             var loops = structure.Loops();
             var pairs = new HashSet<string>(loops.SelectMany(loop => new[] { loop.Few + "\n" + loop.Many, loop.Many + "\n" + loop.Few }), StringComparer.Ordinal);
             var back = new HashSet<string>(loops.SelectMany(loop => loop.Back).Select(reference => reference.Key), StringComparer.Ordinal);
-            foreach (var loop in loops.Where(loop => folder == null || loop.Few == folder || loop.Many == folder))
+            foreach (var loop in loops.Where(loop => folder == null || Same(loop.Few, folder) || Same(loop.Many, folder)))
                 version.Loops[loop.Key] = "'" + ProjectStructure.Name(loop.Few) + "' and '" + ProjectStructure.Name(loop.Many) + "' use each other ("
                     + ProjectStructure.Distinct(loop.Back) + " and " + ProjectStructure.Distinct(loop.Forth) + " references)";
             // *side* "in" or "out" with a folder named, so that each neighbour
@@ -203,13 +205,13 @@ namespace Cts.Docs
                     end = FolderNode(to, "");
                     loop = pairs.Contains(from + "\n" + to);
                 }
-                else if (from == folder)
+                else if (Same(from, folder))
                 {
                     start = ObjectNode(reference.Holder, from);
                     end = FolderNode(to, "out");
                     loop = back.Contains(reference.Key);
                 }
-                else if (to == folder)
+                else if (Same(to, folder))
                 {
                     start = FolderNode(from, "in");
                     end = ObjectNode(reference.Target, to);

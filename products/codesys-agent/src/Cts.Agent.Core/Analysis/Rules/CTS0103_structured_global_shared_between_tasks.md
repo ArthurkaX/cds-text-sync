@@ -7,7 +7,10 @@ related: [CTS0102, CTS0104]
 
 A GVL variable of a structure (or union), array or string type that one task
 of an application writes, whole or in part, and another task of the same
-application reads. A variable two tasks write is CTS0102's instead.
+application reads, where the writer changes several parts the reader reads,
+or one part too big to write in one step (a whole structure, a string). A read
+of one `INT` field, or a write of one, sees the field whole and is not
+reported. A variable two tasks write is CTS0102's instead.
 
 ## Why it is dangerous
 

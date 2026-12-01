@@ -22,8 +22,8 @@ namespace Cts.Analysis.Rules
             {
                 var member = hazard.Shared.Member;
                 var offset = hazard.Unit.MemberOffset(member);
-                yield return Finding.In(hazard.Unit, "'" + hazard.Name + "' is " + hazard.What + " written by task " + hazard.Shared.Sites(hazard.Tasks, hazard.Which)
-                    + " and read by " + hazard.Shared.Sites(hazard.Readers, access => !access.Write)
+                yield return Finding.In(hazard.Unit, "'" + hazard.Name + "' is " + hazard.What + " written by " + (hazard.Tasks.Count > 1 ? "tasks " : "task ") + hazard.Shared.Sites(hazard.Tasks, hazard.Which)
+                    + " and read by " + hazard.Shared.Sites(hazard.Readers, hazard.Reads)
                     + "; a read that overlaps the write sees part old and part new values",
                     offset, offset + member.Name.Length, member.Name, member.Name + " : " + member.Type);
             }

@@ -193,6 +193,8 @@ namespace Cts.Docs
                 return key;
             }
             bool Wanted(SharedGlobal shared) => gvl == null || shared.Gvl.QualifiedName.Equals(gvl.QualifiedName, StringComparison.OrdinalIgnoreCase);
+            // One task: what it shares, not what others share in the same GVL.
+            bool Mine(IEnumerable<PlcTask> tasks) => task == null || tasks.Any(each => each.Name.Equals(task, StringComparison.OrdinalIgnoreCase));
             Edge EdgeOf(PlcTask each, string node)
             {
                 var key = Key(each) + " " + node;
@@ -201,7 +203,7 @@ namespace Cts.Docs
                 return edge;
             }
             foreach (var shared in access.Globals.Where(Wanted))
-                foreach (var tasks in TaskAccess.ByApplication(shared.ByTask.Keys).Where(group => group.Count > 1 && group.Any(shared.Writers.Contains)))
+                foreach (var tasks in TaskAccess.ByApplication(shared.ByTask.Keys).Where(group => group.Count > 1 && group.Any(shared.Writers.Contains) && Mine(group)))
                 {
                     var node = NodeOf(shared, tasks[0].Application);
                     foreach (var each in tasks)
@@ -211,7 +213,7 @@ namespace Cts.Docs
                         if (shared.ByTask[each].Any(one => !one.Write)) edge.Reads.Add(shared.Member.Name);
                     }
                 }
-            foreach (var hazard in access.Hazards.Where(hazard => hazard.Shared == null ? gvl == null : Wanted(hazard.Shared)))
+            foreach (var hazard in access.Hazards.Where(hazard => (hazard.Shared == null ? gvl == null : Wanted(hazard.Shared)) && Mine(hazard.Tasks.Concat(hazard.Readers))))
             {
                 var application = hazard.Tasks[0].Application;
                 string node;

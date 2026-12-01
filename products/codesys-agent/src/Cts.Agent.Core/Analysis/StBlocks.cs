@@ -105,7 +105,56 @@ namespace Cts.Analysis
         // Whether the variable starting at start, its selectors ending at
         // end, is written there: assigned, an output mapping's target, or
         // handed to ADR.
-        internal static bool WrittenAt(string text, int start, int end) => AssignsAt(text, end) || OutputTarget.IsMatch(text, start) || AddressTaken.IsMatch(text, start);
+        internal static bool WrittenAt(string text, int start, int end) => AssignedAt(text, start, end) || AddressTaken.IsMatch(text, start);
+
+        // Whether the variable starting at start, its selectors ending at
+        // end, gets a value there: assigned or an output mapping's target.
+        internal static bool AssignedAt(string text, int start, int end) => AssignsAt(text, end) || OutputTarget.IsMatch(text, start);
+
+        // The character before index, past blanks; '\0' at the start.
+        internal static char Before(string text, int index)
+        {
+            while (index > 0 && char.IsWhiteSpace(text[index - 1])) index--;
+            return index > 0 ? text[index - 1] : '\0';
+        }
+
+        // Where the selectors after a name end: [index], .field, .bit and ^,
+        // in any order and nesting (a[i].b[j]^.c).
+        internal static int SelectorsEnd(string text, int index)
+        {
+            var end = index;
+            while (true)
+            {
+                var at = end;
+                while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+                if (at >= text.Length) return end;
+                if (text[at] == '^') { end = at + 1; continue; }
+                if (text[at] == '[')
+                {
+                    var depth = 0;
+                    for (; at < text.Length; at++)
+                    {
+                        if (text[at] == '[') depth++;
+                        else if (text[at] == ']' && --depth == 0) break;
+                    }
+                    if (at >= text.Length) return end;
+                    end = at + 1;
+                    continue;
+                }
+                if (text[at] == '.')
+                {
+                    var name = at + 1;
+                    while (name < text.Length && char.IsWhiteSpace(text[name])) name++;
+                    var stop = name;
+                    while (stop < text.Length && (char.IsLetterOrDigit(text[stop]) || text[stop] == '_')) stop++;
+                    // A bit of a word (w.3) is a selector too.
+                    if (stop == name) return end;
+                    end = stop;
+                    continue;
+                }
+                return end;
+            }
+        }
         static readonly Regex[] Writes =
         {
             new Regex(@"(?<![A-Za-z0-9_.])(?:THIS\s*\^\s*\.\s*)?(?<name>[A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*|\s*\[[^\]]+\])*\s*:=", RegexOptions.IgnoreCase),

@@ -66,13 +66,28 @@ namespace Cts.Analysis
                 foreach (var site in graph.CallSites(unit))
                     if (units.TryGetValue(site.Item1, out var callee)) Add(snapshot, unit, callee, FolderReference.Call, callee.Display(), site.Item2);
                 foreach (var access in globals.AccessesFor(unit)) Add(snapshot, unit, access.Global, FolderReference.Global, Snapshot.LastSegment(access.Global.QualifiedName) + "." + access.Member.Name, access.Offset);
-                foreach (var member in unit.Members().Where(member => member.Name.Length > 0))
+                void Typed(string text, int offset)
                 {
-                    var type = Resolve(snapshot, TypeName.Match(member.Type ?? "").Groups["name"].Value);
-                    if (type != null) Add(snapshot, unit, type, FolderReference.Type, type.QualifiedName, unit.MemberOffset(member) ?? unit.DeclarationSection.At(0));
+                    var type = Resolve(snapshot, TypeName.Match(text ?? "").Groups["name"].Value);
+                    if (type != null && type != unit) Add(snapshot, unit, type, FolderReference.Type, type.QualifiedName, offset);
                 }
-                var heritage = Heritage.Match(StText.Blank(unit.Declaration ?? ""));
-                if (heritage.Success)
+                foreach (var member in unit.Members().Where(member => member.Name.Length > 0))
+                    Typed(member.Type, unit.MemberOffset(member) ?? unit.DeclarationSection.At(0));
+                var declaration = StText.Blank(unit.Declaration ?? "");
+                // A structure's fields, an alias's type, a function's result.
+                if (unit.Dut != null)
+                {
+                    foreach (var field in unit.Dut.Fields.Where(field => !string.IsNullOrEmpty(field.Name)))
+                    {
+                        var at = Regex.Match(declaration, @"\b" + Regex.Escape(field.Name) + @"\s*:");
+                        Typed(field.Type, unit.DeclarationSection.At(at.Success ? at.Index : 0));
+                    }
+                    if (unit.Kind == Kinds.Alias) Typed(unit.Dut.Base, unit.DeclarationSection.At(0));
+                }
+                else if (unit.Header.Success && unit.Header.Groups["type"].Success)
+                    Typed(unit.Header.Groups["type"].Value, unit.DeclarationSection.At(unit.Header.Groups["type"].Index));
+                // EXTENDS A IMPLEMENTS I1, I2: each.
+                foreach (Match heritage in Heritage.Matches(declaration))
                     foreach (var name in heritage.Groups["names"].Value.Split(','))
                     {
                         var type = Resolve(snapshot, name.Trim());
@@ -125,6 +140,10 @@ namespace Cts.Analysis
             foreach (var pair in between)
             {
                 var ends = pair.Key.Split('\n');
+                // Applications do not call each other; a name alike is no loop.
+                var one = _applications.FirstOrDefault(each => Within(ends[0], each));
+                var other = _applications.FirstOrDefault(each => Within(ends[1], each));
+                if (one != null && other != null && one != other) continue;
                 if (string.CompareOrdinal(ends[0], ends[1]) > 0 || !between.TryGetValue(ends[1] + "\n" + ends[0], out var back)) continue;
                 var there = pair.Value;
                 var fewer = Distinct(back) < Distinct(there) || Distinct(back) == Distinct(there) && string.CompareOrdinal(ends[1], ends[0]) < 0;

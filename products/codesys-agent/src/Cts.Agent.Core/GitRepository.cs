@@ -196,14 +196,21 @@ namespace Cts.Agent
         // of cts's own: the work tree and its index stay as they are.
         internal static void Extract(string folder, string revision, string path, string into)
         {
+            // Not a repository says so before a revision is looked for.
+            var facts = ReadFacts(folder);
             var commit = GitRun.In(folder, "rev-parse -q --verify " + ProcessArgs.Quote(revision + "^{commit}"));
             if (commit.ExitCode != 0) throw new InvalidOperationException(revision + " names no commit, branch or tag here");
-            var facts = ReadFacts(folder);
             Directory.CreateDirectory(Path.Combine(facts.GitDir, "cts"));
-            var env = PrivateIndex(Path.Combine(facts.GitDir, "cts", "version-index"));
-            var tree = GitRun.In(folder, "read-tree " + ProcessArgs.Quote(commit.Output.Trim() + ":" + path), env);
-            if (tree.ExitCode != 0) throw new InvalidOperationException(revision + " has no " + path + " folder");
-            Run(folder, "checkout-index -a -f --prefix=" + ProcessArgs.Quote(into.Replace('\\', '/').TrimEnd('/') + "/"), env);
+            // An index of its own: two commands at once each read their version.
+            var index = Path.Combine(facts.GitDir, "cts", "version-index-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var env = PrivateIndex(index);
+                var tree = GitRun.In(folder, "read-tree " + ProcessArgs.Quote(commit.Output.Trim() + ":" + path), env);
+                if (tree.ExitCode != 0) throw new InvalidOperationException(revision + " has no " + path + " folder");
+                Run(folder, "checkout-index -a -f --prefix=" + ProcessArgs.Quote(into.Replace('\\', '/').TrimEnd('/') + "/"), env);
+            }
+            finally { File.Delete(index); }
         }
         // `add -A` for one folder of the work tree into *env*'s index. git refuses a
         // path that matches nothing, which a view a new sync folder has not

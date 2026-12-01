@@ -315,7 +315,12 @@ function nodeName(g, e) {
     const label = line && /"([^"]*)"/.exec(line);
     if (!label) return null;
     const raw = label[1].replace(/#quot;/g, '"');
-    if (raw.includes("<br>")) return listed(lineAt(e));
+    if (raw.includes("<br>")) {
+      // A task, GVL or folder node names itself on its first line, whichever line was hit.
+      const first = raw.split("<br>")[0];
+      if ((state.mode === "tasks" || state.mode === "folders") && listed(first)) return first.startsWith("task ") ? first.slice(5) : listed(first);
+      return listed(lineAt(e));
+    }
     if (raw.startsWith("task ")) return raw.slice(5);
     return raw.replace(/ \+\d+$/, "").replace(/ \(no text\)$/, "");
   }
@@ -357,7 +362,7 @@ function focusRoot(svg) {
   else if (dirShown === "LR") { vb.x = x0 - 40; vb.y = y0 + h / 2 - vb.h / 2; }
   else { vb.x = x0 + w / 2 - vb.w / 2; vb.y = y0 - 40; }
   apply();
-  $("note").textContent = "opened at 100% on " + (state.name || "the first task") + " · 0 fits it all · drag to move · wheel to zoom";
+  $("note").textContent = "opened at 100% on " + (state.name || (state.mode === "folders" ? "the first folder" : "the first task")) + " · 0 fits it all · drag to move · wheel to zoom";
 }
 
 function fitAspect() {
@@ -406,6 +411,7 @@ function canvasEvents() {
     if (state.mode === "folders") {
       if (name && name !== state.name && data.folders.some(f => f.name === name)) go({ name });
       else if (name && data.classes.some(cl => cl.name === name)) go({ mode: "classes", name, depth: opens("classes") });
+      else if (name && data.roots.some(r => r.name === name)) go({ mode: "calls", name, depth: opens("calls") });
       return;
     }
     if (name && name !== state.name && (data.roots.some(r => r.name === name) || data.classes.some(cl => cl.name === name)))

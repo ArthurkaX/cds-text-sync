@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Cts.Analysis
@@ -23,7 +24,7 @@ namespace Cts.Analysis
             "CMADDCOMPONENT2", "COMPONENT_MANAGER.CMADDCOMPONENT2", "CMPLOG.LOGADD2", "IECTASKGETCURRENT", "IECTASKGETINFO3", "SYSTIMEGETMS",
         };
 
-        internal static readonly string[] FunctionBlocks = { "TON", "TOF", "TP", "R_TRIG", "F_TRIG", "SR", "RS", "CTU", "CTD", "CTUD", "PID", "INTEGRAL", "DERIVATIVE" };
+        internal static readonly string[] FunctionBlocks = { "TON", "TOF", "TP", "LTON", "LTOF", "LTP", "R_TRIG", "F_TRIG", "SR", "RS", "CTU", "CTD", "CTUD", "PID", "INTEGRAL", "DERIVATIVE" };
         static readonly Regex Conversion = new Regex(@"^[A-Z][A-Z0-9]*_TO_[A-Z][A-Z0-9]*$");
 
         // A library function, IEC conversions (DINT_TO_LREAL, TO_...) included.
@@ -42,6 +43,10 @@ namespace Cts.Analysis
         internal Unit Unit, Global;
         internal VarMember Member;
         internal string Target;
+        // The part of the variable reached, below it: "" for all of it,
+        // ".cmd.start", "[2].speed", "[].speed" (an index other than a
+        // number: any element), ".3" for a bit.
+        internal string Field;
         internal bool Write;
         internal int Offset, EndOffset;
         // Qualified paths are explicit; a bare name is resolved by being unique.
@@ -55,9 +60,11 @@ namespace Cts.Analysis
         readonly Dictionary<string, Tuple<Unit, VarMember>> _qualified = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Tuple<Unit, VarMember>> _bare = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> _ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly Snapshot _snapshot;
 
         internal GlobalAccessIndex(Snapshot snapshot)
         {
+            _snapshot = snapshot;
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsGlobals(unit.Kind)))
                 foreach (var member in unit.Members().Where(m => m.Name.Length > 0))
                 {
@@ -70,13 +77,55 @@ namespace Cts.Analysis
         }
 
         // The global a path starts with: GVL.x(.member), else a bare x(.member).
-        Tuple<Unit, VarMember> Resolve(string[] parts, HashSet<string> locals, out bool qualified)
+        // *used*: how many parts name it (GVL.x 2, x 1).
+        Tuple<Unit, VarMember> Resolve(string[] parts, HashSet<string> locals, out bool qualified, out int used)
         {
             qualified = false;
+            used = 1;
             if (locals.Contains(parts[0])) return null;
             for (var count = parts.Length; count > 1; count--)
-                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) { qualified = true; return found; }
+                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) { qualified = true; used = count; return found; }
             return _ambiguous.Contains(parts[0]) ? null : _bare.TryGetValue(parts[0], out var bare) ? bare : null;
+        }
+
+        // Selectors with each index a number ("[3]") or any element ("[]"),
+        // an index that holds brackets of its own ("a[b[i]]") taken whole.
+        static string Indexes(string selectors)
+        {
+            var text = new StringBuilder();
+            for (var i = 0; i < selectors.Length; i++)
+            {
+                if (selectors[i] != '[') { text.Append(selectors[i]); continue; }
+                var depth = 0;
+                var end = i;
+                for (; end < selectors.Length; end++)
+                    if (selectors[end] == '[') depth++;
+                    else if (selectors[end] == ']' && --depth == 0) break;
+                var index = selectors.Substring(i + 1, Math.Max(0, Math.Min(end, selectors.Length) - i - 1));
+                text.Append(index.Length > 0 && index.All(char.IsDigit) ? "[" + index + "]" : "[]");
+                i = end;
+            }
+            return text.ToString();
+        }
+
+        static readonly Regex Step = new Regex(@"\[[^\]]*\]|\.[^.\[]+");
+
+        // Two parts of one variable overlap: one holds the other.
+        internal static bool Overlap(string a, string b) => Holds(a, b) || Holds(b, a);
+
+        // The part is the other or holds it: all of it holds every field, an
+        // element "[]" may be any "[3]", "[3]" is not "[4]".
+        internal static bool Holds(string outer, string inner)
+        {
+            var steps = Step.Matches(outer);
+            var below = Step.Matches(inner);
+            if (steps.Count > below.Count) return false;
+            for (var i = 0; i < steps.Count; i++)
+            {
+                string a = steps[i].Value, b = below[i].Value;
+                if (!a.Equals(b, StringComparison.OrdinalIgnoreCase) && !(a[0] == '[' && b[0] == '[' && (a == "[]" || b == "[]"))) return false;
+            }
+            return true;
         }
 
         // Every global variable a bare name reaches, a name two GVLs declare
@@ -91,16 +140,29 @@ namespace Cts.Analysis
             var found = new List<GlobalAccess>();
             if (!Kinds.IsCallable(unit.Kind) || unit.Body.IsEmpty) return found;
             var section = unit.Body;
-            var locals = new HashSet<string>(unit.Members().Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
-            foreach (Match match in PathName.Matches(section.Text))
+            // A method's or action's names include its block's or program's own.
+            var locals = new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+            var text = section.Text;
+            foreach (Match match in PathName.Matches(text))
             {
+                // A field of something else (a[i].x, p^.x) or an argument's
+                // name (fb(x := 1), fb(Q => y)) is no global.
+                if (StBlocks.Before(text, match.Index) == '.') continue;
+                var end = match.Index + match.Length;
+                if (StBlocks.LabelsArgument(text, end) || StBlocks.Before(text, match.Index) is char open && (open == '(' || open == ',') && StBlocks.AssignsAt(text, end)) continue;
                 var parts = match.Groups["path"].Value.Split('.').Select(part => part.Trim()).ToArray();
-                var resolved = Resolve(parts, locals, out var qualified);
+                var resolved = Resolve(parts, locals, out var qualified, out var used);
                 if (resolved == null) continue;
+                var selectors = StBlocks.SelectorsEnd(text, end);
+                var below = string.Concat(parts.Skip(used).Select(part => "." + part)) + Regex.Replace(text.Substring(end, selectors - end), @"\s+", "");
                 found.Add(new GlobalAccess
                 {
                     Unit = unit, Global = resolved.Item1, Member = resolved.Item2, Target = string.Join(".", parts),
-                    Write = StBlocks.AssignsAt(section.Text, match.Index + match.Length),
+                    Field = Indexes(below).Replace("^", ""),
+                    // An element or a field below it written is the variable
+                    // written. An address handed on (ADR) is mostly a copy's
+                    // source, so it is no write.
+                    Write = StBlocks.AssignedAt(text, match.Index, selectors),
                     Offset = section.At(match.Index), EndOffset = section.At(match.Index + match.Length),
                     Confidence = qualified ? "high" : "medium",
                 });

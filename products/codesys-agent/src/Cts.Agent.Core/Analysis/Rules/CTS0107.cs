@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -28,12 +29,18 @@ namespace Cts.Analysis.Rules
                 var back = ProjectStructure.Distinct(loop.Back);
                 var forth = ProjectStructure.Distinct(loop.Forth);
                 if (back > few || forth < many) continue;
-                foreach (var reference in loop.Back.GroupBy(reference => reference.Key).Select(group => group.OrderBy(each => each.Offset).First()).Where(reference => visible.Contains(reference.From.Id)))
+                // One finding per object that makes the use, naming each.
+                foreach (var uses in loop.Back.Where(reference => visible.Contains(reference.From.Id)).GroupBy(reference => reference.From.Id, StringComparer.Ordinal))
+                {
+                    var each = uses.GroupBy(reference => reference.Key).Select(group => group.OrderBy(one => one.Offset).First()).OrderBy(one => one.Offset).ToList();
+                    var reference = each[0];
+                    var targets = each.Select(one => "'" + one.Target.Display() + "'").Distinct(StringComparer.Ordinal).ToList();
                     yield return Finding.In(reference.From, "folder '" + ProjectStructure.Name(loop.Few) + "' uses '" + ProjectStructure.Name(loop.Many) + "' " + (back == 1 ? "only here" : "in " + back + " places")
-                        + " (" + What(reference) + "), while '" + ProjectStructure.Name(loop.Many) + "' uses '" + ProjectStructure.Name(loop.Few) + "' in " + forth
-                        + ": the two folders depend on each other; '" + reference.Holder.Display() + "' belongs in '" + ProjectStructure.Name(loop.Many) + "', or '" + reference.Target.Display()
-                        + "' in '" + ProjectStructure.Name(loop.Few) + "', or what it gives is handed in through an input",
+                        + " (" + string.Join("; ", each.Select(What)) + "), while '" + ProjectStructure.Name(loop.Many) + "' uses '" + ProjectStructure.Name(loop.Few) + "' in " + forth + (forth == 1 ? " place" : " places")
+                        + ": the two folders depend on each other; '" + reference.Holder.Display() + "' belongs in '" + ProjectStructure.Name(loop.Many) + "', or " + TaskAccess.List(targets)
+                        + " in '" + ProjectStructure.Name(loop.Few) + "', or what " + (targets.Count == 1 ? "it gives is" : "they give is") + " handed in through an input",
                         reference.Offset, null, reference.Name, reference.Kind);
+                }
             }
         }
 

@@ -35,7 +35,10 @@ fbStart(CLK := TRUE);
 VAR_GLOBAL
     fbAxis : FB_Axis; // cts:here
 END_VAR
-// cts:fb FB_Axis
+FUNCTION_BLOCK FB_Axis
+VAR
+    nStep : INT;
+END_VAR
 PROGRAM Fast
 // cts:task TaskFast: Fast
 IMPLEMENTATION
@@ -67,7 +70,8 @@ fbAxis();
 ## When ignoring is legitimate
 
 - The instance has no state of its own a call changes, or guards its code
-  with a lock.
+  with a lock. A block of the project that declares no variables is not
+  reported.
 - The tasks never run at the same time (an init task, an event that fires
   only while the cyclic task is stopped).
 

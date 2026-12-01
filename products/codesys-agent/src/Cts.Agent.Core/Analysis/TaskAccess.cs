@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
+using Cts.Agent;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -59,7 +61,6 @@ namespace Cts.Analysis
 
         internal string Path => Snapshot.LastSegment(Gvl.QualifiedName) + "." + Member.Name;
         internal IEnumerable<PlcTask> Writers => With(access => access.Write);
-        internal IEnumerable<PlcTask> Readers => With(access => !access.Write);
 
         // The tasks with an access that matches, the most urgent first.
         internal IEnumerable<PlcTask> With(Func<GlobalAccess, bool> which) =>
@@ -93,8 +94,8 @@ namespace Cts.Analysis
         // Torn: the tasks that read it, and "a structure", "an array" or "a string".
         internal List<PlcTask> Readers = new List<PlcTask>();
         internal string What;
-        // The accesses that make Tasks what they are.
-        internal Func<GlobalAccess, bool> Which;
+        // The accesses that make Tasks what they are; Torn: and Readers.
+        internal Func<GlobalAccess, bool> Which, Reads;
 
         // What the hazard is about, whichever tasks it is between: the same
         // key before and after a change means the hazard stayed.
@@ -212,7 +213,9 @@ namespace Cts.Analysis
                 foreach (var from in involved)
                 {
                     var code = hazard.Shared == null ? new List<Unit> { hazard.Unit } : hazard.Shared.ByTask[from].Select(access => access.Unit).ToList();
-                    code.AddRange(_snapshot.Units.Where(unit => unit.Kind == Kinds.Program && from.Programs.Any(program => program.Equals(Snapshot.LastSegment(unit.QualifiedName), StringComparison.OrdinalIgnoreCase))));
+                    // The task's programs as its reach finds them (MAIN__1a2b3c4d by its header).
+                    var programs = new HashSet<string>(from.Programs.Select(program => _graph.Resolve(program) ?? Program(_snapshot, from, program)).Where(key => key != null), StringComparer.Ordinal);
+                    code.AddRange(_snapshot.Units.Where(unit => unit.Kind == Kinds.Program && programs.Contains(ExecutionGraph.Key(unit.QualifiedName))));
                     foreach (var unit in code.Distinct())
                         foreach (var to in involved.Where(task => task != from && tried.Add(task.Application + "\n" + unit.Id + "\n" + task.Name)))
                         {
@@ -249,31 +252,140 @@ namespace Cts.Analysis
                 foreach (var tasks in ByApplication(Running(program)).Where(group => group.Count > 1))
                     hazards.Add(new TaskHazard { Kind = TaskHazard.Program, Unit = program, Tasks = tasks });
             var blocks = ProjectLookup.FunctionBlockTypes(_snapshot.Units);
-            bool Write(GlobalAccess access) => access.Write;
             foreach (var shared in Globals)
             {
-                foreach (var writers in ByApplication(shared.Writers).Where(group => group.Count > 1))
+                // Tasks that write different fields of a structure share
+                // nothing: only the parts two accesses both reach count.
+                var parts = shared.ByTask.Values.SelectMany(list => list).Distinct().ToDictionary(access => access, access => Reach(shared.Member.Type, access.Field ?? ""));
+                bool Meet(GlobalAccess a, GlobalAccess b) => GlobalAccessIndex.Overlap(parts[a].Item1, parts[b].Item1);
+                var written = false;
+                foreach (var tasks in ByApplication(shared.With(access => true)))
                 {
+                    var writes = new HashSet<GlobalAccess>();
+                    foreach (var a in tasks)
+                        foreach (var b in tasks.Where(b => b != a))
+                            foreach (var write in shared.ByTask[a].Where(access => access.Write))
+                                if (shared.ByTask[b].Any(other => other.Write && Meet(write, other))) writes.Add(write);
+                    var writers = tasks.Where(task => shared.ByTask[task].Any(writes.Contains)).ToList();
                     // One program several tasks run is the program's hazard.
-                    var code = writers.SelectMany(task => shared.ByTask[task].Where(Write).Select(access => access.Unit)).Distinct().ToList();
-                    if (code.Count == 1 && code[0].Kind == Kinds.Program) continue;
-                    hazards.Add(new TaskHazard { Kind = TaskHazard.Written, Unit = shared.Gvl, Shared = shared, Tasks = writers, Which = Write });
+                    var code = writes.Select(access => access.Unit).Distinct().ToList();
+                    if (writers.Count < 2 || code.Count == 1 && code[0].Kind == Kinds.Program) continue;
+                    written = true;
+                    hazards.Add(new TaskHazard { Kind = TaskHazard.Written, Unit = shared.Gvl, Shared = shared, Tasks = writers, Which = writes.Contains });
                 }
-                var what = Structured(shared.Member.Type);
-                if (what != null)
-                    foreach (var tasks in ByApplication(shared.ByTask.Keys))
+                // Two writers are the Written hazard.
+                if (!written)
+                    foreach (var tasks in ByApplication(shared.With(access => true)))
                     {
-                        // Two writers are the Written hazard.
-                        var writers = shared.Writers.Where(tasks.Contains).ToList();
-                        if (writers.Count != 1) continue;
-                        var readers = shared.Readers.Where(task => tasks.Contains(task) && task != writers[0]).ToList();
-                        if (readers.Count > 0) hazards.Add(new TaskHazard { Kind = TaskHazard.Torn, Unit = shared.Gvl, Shared = shared, Tasks = writers, Readers = readers, What = what, Which = Write });
+                        // A read sees a mix when the writer changes several
+                        // parts it reads, or one too big to write at once:
+                        // a read of one INT, or a write of one, sees it whole.
+                        var torn = new HashSet<GlobalAccess>();
+                        // A function both run puts its reads under both: the
+                        // tasks come from the pairs, not from the accesses.
+                        var writers = new List<PlcTask>();
+                        var readers = new List<PlcTask>();
+                        bool Many(List<GlobalAccess> accesses) => accesses.Any(access => Structured(parts[access].Item2) != null)
+                            || accesses.Select(access => access.Field ?? "").Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+                        foreach (var a in tasks)
+                            foreach (var b in tasks.Where(b => b != a))
+                            {
+                                var writes = shared.ByTask[a].Where(write => write.Write && shared.ByTask[b].Any(read => !read.Write && GlobalAccessIndex.Overlap(write.Field ?? "", read.Field ?? ""))).ToList();
+                                var reads = shared.ByTask[b].Where(read => !read.Write && writes.Any(write => GlobalAccessIndex.Overlap(write.Field ?? "", read.Field ?? ""))).ToList();
+                                if (!Many(writes) || !Many(reads)) continue;
+                                torn.UnionWith(writes);
+                                torn.UnionWith(reads);
+                                if (!writers.Contains(a)) writers.Add(a);
+                                if (!readers.Contains(b)) readers.Add(b);
+                            }
+                        if (torn.Count == 0) continue;
+                        var what = Structured(shared.Member.Type) ?? "a structure";
+                        writers = tasks.Where(writers.Contains).ToList();
+                        readers = tasks.Where(readers.Contains).ToList();
+                        hazards.Add(new TaskHazard { Kind = TaskHazard.Torn, Unit = shared.Gvl, Shared = shared, Tasks = writers, Readers = readers, What = what,
+                            Which = access => access.Write && torn.Contains(access), Reads = access => !access.Write && torn.Contains(access) });
                     }
-                if (ProjectLookup.IsFunctionBlockType(shared.Member.Type, blocks))
+                if (MayBeBlock(shared.Member.Type, blocks))
                     foreach (var callers in ByApplication(shared.With(IsCall)).Where(group => group.Count > 1))
+                    {
+                        // One program several tasks run is the program's hazard.
+                        var code = callers.SelectMany(task => shared.ByTask[task].Where(IsCall).Select(access => access.Unit)).Distinct().ToList();
+                        if (code.Count == 1 && code[0].Kind == Kinds.Program) continue;
                         hazards.Add(new TaskHazard { Kind = TaskHazard.Instance, Unit = shared.Gvl, Shared = shared, Tasks = callers, Which = IsCall });
+                    }
             }
             return hazards;
+        }
+
+        // Whether a variable of the type may be a block instance: a block of
+        // the project or a standard one, or a type the project does not
+        // declare (a library's, NBS.TCP_Client): a call then tells.
+        bool MayBeBlock(string type, HashSet<string> blocks)
+        {
+            // A block of the project without variables keeps nothing between calls.
+            var block = _snapshot.ByName(Snapshot.LastSegment((type ?? "").Trim())).FirstOrDefault(unit => unit.Kind == Kinds.FunctionBlock);
+            if (block != null) return Stateful(block, 0);
+            if (ProjectLookup.IsFunctionBlockType(type, blocks)) return true;
+            var shape = StDeclarations.ClassifyType(type ?? "");
+            if (shape.Kind != "ref" || string.IsNullOrEmpty(shape.Name)) return false;
+            return !_snapshot.ByName(Snapshot.LastSegment(shape.Name)).Any(unit => Kinds.Type.Contains(unit.Kind) || Kinds.IsGlobals(unit.Kind));
+        }
+
+        static readonly Regex Literal = new Regex(@"^(?:T|TIME|LT|LTIME)#(?<n>\d+)(?<unit>ms|us|ns|s|m|h)$", RegexOptions.IgnoreCase);
+
+        static readonly Regex Extends = new Regex(@"\bEXTENDS\s+(?<name>[A-Za-z_][\w.]*)", RegexOptions.IgnoreCase);
+
+        bool Stateful(Unit block, int depth)
+        {
+            if (block.Members().Any(member => member.Name.Length > 0 && !member.Scope.Equals("VAR_TEMP", StringComparison.OrdinalIgnoreCase))) return true;
+            var heritage = Extends.Match(StText.Blank(block.Declaration ?? ""));
+            if (!heritage.Success) return false;
+            var parent = _snapshot.ByName(Snapshot.LastSegment(heritage.Groups["name"].Value)).FirstOrDefault(unit => unit.Kind == Kinds.FunctionBlock);
+            return parent == null || depth < 8 && Stateful(parent, depth + 1);
+        }
+
+        // The part of a variable of the type a field path reaches, as a path
+        // one write takes whole, and its type (null when unknown): a BIT
+        // field or a bit of a word is a write of its structure or word, of
+        // type BOOL to a reader.
+        internal Tuple<string, string> Reach(string type, string field)
+        {
+            var path = "";
+            foreach (Match step in Step.Matches(field))
+            {
+                var resolved = Resolved(type);
+                var shape = resolved == null ? null : StDeclarations.ClassifyType(resolved);
+                if (step.Value[0] == '[')
+                {
+                    type = shape?.Kind == "array" ? shape.Element : null;
+                    path += step.Value;
+                    continue;
+                }
+                var name = step.Value.Substring(1);
+                if (char.IsDigit(name[0])) { type = "BOOL"; break; }
+                var named = shape?.Kind == "ref" ? _snapshot.ByName(Snapshot.LastSegment(shape.Name)).FirstOrDefault(unit => unit.Kind == Kinds.Struct || unit.Kind == Kinds.Union) : null;
+                var member = named?.Dut?.Fields.FirstOrDefault(each => each.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (member != null && member.Type.Trim().Equals("BIT", StringComparison.OrdinalIgnoreCase)) { type = "BOOL"; break; }
+                type = member?.Type;
+                path += step.Value;
+            }
+            return Tuple.Create(path, type);
+        }
+
+        static readonly Regex Step = new Regex(@"\[\d*\]|\.\w+");
+
+        // The type an alias stands for, or the type itself.
+        string Resolved(string type)
+        {
+            for (var depth = 0; depth < 8 && !string.IsNullOrWhiteSpace(type); depth++)
+            {
+                var shape = StDeclarations.ClassifyType(type);
+                if (shape.Kind != "ref") return type;
+                var alias = _snapshot.ByName(Snapshot.LastSegment(shape.Name)).FirstOrDefault(unit => unit.Kind == Kinds.Alias);
+                if (alias == null) return type;
+                type = alias.Dut?.Base;
+            }
+            return null;
         }
 
         // "a structure", "an array", "a string", or null for a type one
@@ -297,8 +409,9 @@ namespace Cts.Analysis
         // The access is a call: of the instance or of one of its methods.
         static bool IsCall(GlobalAccess access)
         {
-            var text = access.Unit.Text ?? "";
-            var at = access.EndOffset;
+            // Comments are blanked: fbAxis.xDone (* ready *) is no call.
+            var text = access.Unit.Body.Text;
+            var at = access.EndOffset - access.Unit.Body.Base;
             while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
             return at < text.Length && text[at] == '(';
         }
@@ -415,8 +528,9 @@ namespace Cts.Analysis
             {
                 Name = Field(Named(document, "MetaObject"), "Name") ?? System.IO.Path.GetFileNameWithoutExtension(relative),
                 Kind = Field(body, "Kindoftask"),
-                // "200" and "ms", or a literal of its own ("t#10ms").
-                Interval = string.IsNullOrEmpty(time) ? null : time.Contains("#") ? time : (time + " " + Field(interval, "Unit")).Trim(),
+                // "200" and "ms", or a literal of its own: t#10ms reads 10 ms,
+                // t#1s500ms stays as written.
+                Interval = string.IsNullOrEmpty(time) ? null : time.Contains("#") ? Literal.Replace(time.Trim(), m => m.Groups["n"].Value + " " + m.Groups["unit"].Value.ToLowerInvariant()) : (time + " " + Field(interval, "Unit")).Trim(),
                 Event = Field(body, "Event"),
                 // The application the task belongs to: its object path
                 // without the Task Configuration, else its folder's parent.

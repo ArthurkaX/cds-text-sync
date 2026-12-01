@@ -60,7 +60,15 @@ namespace Cts.Analysis
         Match _header;
 
         // The unit as code names it: FB_Log, FB_Log.Save.
-        internal string Display() => OwnerName != null ? Snapshot.LastSegment(OwnerName) + "." + Snapshot.LastSegment(QualifiedName) : Snapshot.LastSegment(QualifiedName);
+        internal string Display()
+        {
+            if (OwnerName == null) return Snapshot.LastSegment(QualifiedName);
+            var owner = Snapshot.LastSegment(OwnerName);
+            // An accessor's owner is a property: FB_Log.P_Count.Get.
+            var dot = OwnerName.LastIndexOf('.');
+            if ((Kind == Kinds.PropertyGet || Kind == Kinds.PropertySet) && dot > 0) owner = Snapshot.LastSegment(OwnerName.Substring(0, dot)) + "." + owner;
+            return owner + "." + Snapshot.LastSegment(QualifiedName);
+        }
         List<VarBlock> _varBlocks;
         Block _tree;
         Dut _dut;

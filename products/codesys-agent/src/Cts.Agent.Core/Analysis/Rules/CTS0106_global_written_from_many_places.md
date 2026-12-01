@@ -5,10 +5,14 @@ related: [CTS0102, CTS0105, CTS0107]
 
 ## What it is
 
-A GVL variable that the code of more different POUs than the limit (option
-`writers`, 4 by default) assigns. A method or action writes for its function
-block or program, so the methods of one block count once. The message lists
-the writers.
+A GVL variable that the code of as many different POUs as the limit (option
+`writers`, 4 by default) or more assigns. A method or action writes for its function
+block or program, so the methods of one block count once. POUs that write
+different fields of a structure, different bits or elements with different
+numbers count apart: the message names the part the most POUs write
+(`GVL.stCmd.xStart`, `GVL.aAxis[].nSpeed` for an element by a variable index),
+and a POU that assigns the whole variable writes each of its fields, while one
+that assigns a field does not write the whole. The message lists the writers.
 
 Whether the writers run in one task or several does not matter here: CTS0102
 reports a variable two tasks write.
