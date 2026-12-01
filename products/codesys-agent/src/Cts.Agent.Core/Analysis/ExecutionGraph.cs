@@ -64,7 +64,7 @@ namespace Cts.Analysis
         internal string Resolve(string name) => _names.TryGetValue(Key(name), out var set) && set.Count == 1 ? set.First() : null;
 
         static readonly Regex NamedArgument = new Regex(@"^(?<parameter>[A-Za-z_]\w*)\s*:=\s*(?<value>.*)$", RegexOptions.Singleline);
-        static readonly Regex Variable = new Regex(@"^(?<name>[A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*|\s*\[[^\]]*\])*$");
+        static readonly Regex Name = new Regex(@"^[A-Za-z_]\w*");
 
         // Where unit calls a project object: its key and the call's offset.
         internal IEnumerable<Tuple<string, int>> CallSites(Unit unit)
@@ -105,11 +105,20 @@ namespace Cts.Analysis
                         : index < parameters.Count ? parameters[index] : null;
                     if (named.Success) start += named.Groups["value"].Index;
                     var value = named.Success ? named.Groups["value"].Value.TrimEnd() : argument;
-                    var variable = Variable.Match(value);
-                    if (parameter != null && parameter.Item2 && variable.Success)
-                        yield return new InOutArgument { Callee = callee, Parameter = parameter.Item1, Constant = parameter.Item3, Name = variable.Groups["name"].Value, Start = start, End = start + value.Length };
+                    var variable = Variable(value);
+                    if (parameter != null && parameter.Item2 && variable != null)
+                        yield return new InOutArgument { Callee = callee, Parameter = parameter.Item1, Constant = parameter.Item3, Name = variable, Start = start, End = start + value.Length };
                 }
             }
+        }
+
+        // The variable a value is, whole or a member or element of one,
+        // however its indexes nest (a[b[i]].x), else null: an expression,
+        // or what a pointer points to.
+        static string Variable(string value)
+        {
+            var name = Name.Match(value);
+            return name.Success && StBlocks.SelectorsEnd(value, name.Length) == value.Length && value.IndexOf('^') < 0 ? name.Value : null;
         }
 
         string ResolveType(string name) => Resolve(name) ?? (_names.TryGetValue(Short(name), out var set) && set.Count == 1 ? set.First() : null);

@@ -228,13 +228,15 @@ namespace Cts.Analysis
                 .Where(folder => folder != loop.Few && !IsApplication(folder) && ApplicationOf(folder) == application)
                 .Distinct(StringComparer.Ordinal).OrderBy(folder => folder, StringComparer.Ordinal)
                 .Select(folder => new FolderMove { Objects = new List<Unit> { holder }, Into = folder }).ToList();
-            // Who uses target most, per folder: its own folder's uses count too.
-            bool Most(Unit target, string folder) => _distinct.Where(reference => reference.Target == target).GroupBy(reference => Folder(reference.From), StringComparer.Ordinal)
+            // Who uses target most, per folder, once the targets are in the
+            // holder's folder: its own folder's uses count too.
+            bool Most(Unit target, string folder) => _distinct.Where(reference => reference.Target == target)
+                .GroupBy(reference => targets.Contains(reference.Holder) ? loop.Few : Folder(reference.From), StringComparer.Ordinal)
                 .OrderByDescending(group => group.Count()).ThenBy(group => group.Key != folder).First().Key == folder;
             // A program a task runs stays where it is: the rest is used from it.
             // What only the holder's folder uses goes there before all else.
             if (targets.All(target => !_started.Contains(target) && (!Plain(target) || Most(target, loop.Few))))
-                candidates.Insert(targets.All(target => FoldersUsing(target) == 1) ? 0 : candidates.Count, new FolderMove { Objects = targets, Into = loop.Few });
+                candidates.Insert(FoldersUsing(targets) == 1 ? 0 : candidates.Count, new FolderMove { Objects = targets, Into = loop.Few });
             if (targets.All(Plain))
                 candidates.Add(new FolderMove { Objects = targets, Into = application + "/(shared types)", Shared = true });
 
@@ -267,8 +269,10 @@ namespace Cts.Analysis
             return best;
         }
 
-        // How many folders use unit, its own among them.
-        internal int FoldersUsing(Unit unit) => _distinct.Where(reference => reference.Target == unit).Select(reference => Folder(reference.From)).Distinct(StringComparer.Ordinal).Count();
+        // How many folders use the units, their own among them; the units'
+        // uses of each other do not count.
+        internal int FoldersUsing(ICollection<Unit> units) => _distinct.Where(reference => units.Contains(reference.Target) && !units.Contains(reference.Holder))
+            .Select(reference => Folder(reference.From)).Distinct(StringComparer.Ordinal).Count();
 
         // The folder of path right below its application, else the application.
         string Place(string path)

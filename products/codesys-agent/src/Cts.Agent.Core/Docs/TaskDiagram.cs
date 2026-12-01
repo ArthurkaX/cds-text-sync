@@ -9,7 +9,7 @@ namespace Cts.Docs
     // the right each GVL with a variable one task writes and another of the
     // same application reads or writes, a line per task and GVL saying how
     // many such variables it writes and reads, and each program two tasks
-    // run. A variable every task only reads passes nothing between them. What the Concurrency
+    // run or whose block instance two call. A variable every task only reads passes nothing between them. What the Concurrency
     // rules report is red. Given an earlier version too, the drawing is both:
     // what is gone dotted and grey, what is new thick, the counts as they
     // were, and the hazards fixed and the new ones listed.
@@ -161,8 +161,10 @@ namespace Cts.Docs
                     ["name"] = name, ["kind"] = "TASK",
                     ["hazards"] = access.Hazards.Count(hazard => hazard.Tasks.Concat(hazard.Readers).Any(task => task.Name.Equals(name, StringComparison.OrdinalIgnoreCase))),
                 });
-            foreach (var gvl in version.Nodes.Values.Where(node => node.Shape == "gvl").GroupBy(node => node.Label, StringComparer.OrdinalIgnoreCase).OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
-                entries.Add(new Dictionary<string, object> { ["name"] = gvl.Key, ["kind"] = "GVL", ["hazards"] = gvl.Sum(node => node.Hazards) });
+            // A program with instances two tasks call opens on its variables, as a GVL does.
+            foreach (var gvl in version.Nodes.Values.Where(node => node.Shape == "gvl" || node.Shape == "program" && Gvl(access, node.Label) != null)
+                .GroupBy(node => node.Label, StringComparer.OrdinalIgnoreCase).OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+                entries.Add(new Dictionary<string, object> { ["name"] = gvl.Key, ["kind"] = gvl.First().Shape == "gvl" ? "GVL" : "PROGRAM", ["hazards"] = gvl.Sum(node => node.Hazards) });
             return entries;
         }
 
@@ -200,11 +202,13 @@ namespace Cts.Docs
         static Version Read(TaskAccess access, Unit gvl, string task)
         {
             var version = new Version();
+            // A program's instances are the program's: one node with the program two tasks run.
             string NodeOf(SharedGlobal shared, string application)
             {
-                var key = application.ToLowerInvariant() + "|" + (gvl == null ? shared.Gvl.QualifiedName : shared.Path).ToLowerInvariant();
+                var program = gvl == null && shared.Gvl.Kind == Kinds.Program;
+                var key = program ? ProgramKey(shared.Gvl, application) : application.ToLowerInvariant() + "|" + (gvl == null ? shared.Gvl.QualifiedName : shared.Path).ToLowerInvariant();
                 if (!version.Nodes.ContainsKey(key))
-                    version.Nodes[key] = new Node { Label = gvl == null ? Snapshot.LastSegment(shared.Gvl.QualifiedName) : shared.Member.Name, Shape = gvl == null ? "gvl" : "variable", Application = application };
+                    version.Nodes[key] = new Node { Label = gvl == null ? Snapshot.LastSegment(shared.Gvl.QualifiedName) : shared.Member.Name, Shape = program ? "program" : gvl == null ? "gvl" : "variable", Application = application };
                 return key;
             }
             bool Wanted(SharedGlobal shared) => gvl == null || shared.Gvl.QualifiedName.Equals(gvl.QualifiedName, StringComparison.OrdinalIgnoreCase);
@@ -240,8 +244,8 @@ namespace Cts.Docs
                 }
                 else
                 {
-                    node = application.ToLowerInvariant() + "|program " + hazard.Unit.QualifiedName.ToLowerInvariant();
-                    version.Nodes[node] = new Node { Label = hazard.Name, Shape = "program", Application = application };
+                    node = ProgramKey(hazard.Unit, application);
+                    if (!version.Nodes.ContainsKey(node)) version.Nodes[node] = new Node { Label = hazard.Name, Shape = "program", Application = application };
                     foreach (var each in hazard.Tasks)
                     {
                         var edge = EdgeOf(each, node);
@@ -261,6 +265,8 @@ namespace Cts.Docs
             foreach (var key in version.Hazards.Keys.Where(key => !mine.Contains(version.Hazards[key].Value)).ToList()) version.Hazards.Remove(key);
             return version;
         }
+
+        static string ProgramKey(Unit program, string application) => application.ToLowerInvariant() + "|program " + program.QualifiedName.ToLowerInvariant();
 
         // "CTS0102 'GVL.nCount' written by 'Fast' and 'Slow'".
         static string Describe(TaskHazard hazard)

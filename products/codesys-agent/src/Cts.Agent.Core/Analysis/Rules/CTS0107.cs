@@ -66,9 +66,10 @@ namespace Cts.Analysis.Rules
                 return "no one move of '" + holder.Display() + "' or of what it uses unties them" + (input == null ? "" : "; " + input);
             var plural = move.Objects.Count > 1;
             var types = move.Objects.All(unit => Analysis.Kinds.Type.Contains(unit.Kind)) ? (plural ? "the types " : "the type ") : "";
+            var users = structure.FoldersUsing(move.Objects);
             var text = move.Objects.Contains(holder) ? (move.Into == loop.Many ? "move '" + holder.Display() + "' into " + many : "move '" + holder.Display() + "' out of " + few + ", best into '" + ProjectStructure.Name(move.Into) + "'")
-                : move.Shared ? "move " + types + Quoted(move.Objects) + " out of " + many + " into a folder of shared types: " + structure.FoldersUsing(move.Objects[0]) + " folders use " + (plural ? "them" : "it")
-                : "move " + types + Quoted(move.Objects) + " into " + few + (types.Length == 0 ? "" : move.Objects.All(unit => structure.FoldersUsing(unit) == 1) ? ", which alone uses " + (plural ? "them" : "it") : ", which uses " + (plural ? "them" : "it") + " most");
+                : move.Shared ? "move " + types + Quoted(move.Objects) + " out of " + many + " into a folder of shared types: " + users + (users == 1 ? " folder uses " : " folders use ") + (plural ? "them" : "it")
+                : "move " + types + Quoted(move.Objects) + " into " + few + (types.Length == 0 ? "" : users == 1 ? ", which alone uses " + (plural ? "them" : "it") : ", which uses " + (plural ? "them" : "it") + " most");
             var also = move.Undone.Where(each => each.Pair != loop.Pair).ToList();
             if (also.Count > 0)
             {

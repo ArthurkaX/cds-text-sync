@@ -268,7 +268,8 @@ namespace Cts.Analysis
         // The same project with each move made, and each move told the tasks
         // it leaves and the one it goes to. Throws InvalidOperationException
         // naming a task no task is named, code no task of its application
-        // runs, or code that runs in its callers' tasks.
+        // runs, code that runs in its callers' tasks, or code the task alone
+        // runs already.
         internal TaskAccess With(IEnumerable<TaskMove> moves)
         {
             var tasks = Tasks.Select(task => task.Copy()).ToList();
@@ -288,6 +289,7 @@ namespace Cts.Analysis
                 var key = ExecutionGraph.Key(code.QualifiedName);
                 move.To = mates.First(task => task.Name.Equals(to.Name, StringComparison.OrdinalIgnoreCase));
                 move.From = mates.Where(task => task != move.To && task.Reached.Contains(key)).ToList();
+                if (move.From.Count == 0) throw new InvalidOperationException(move.Code + " already runs in " + move.To.Name + " alone: there is nothing to move");
                 foreach (var task in tasks.Where(task => task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase)))
                 {
                     task.Moved.Remove(key);
@@ -306,7 +308,8 @@ namespace Cts.Analysis
         // a task's list the task runs. Those that add none first,
         // the most taken away first, then the least change of rhythm, then
         // the least code moved; a move another does with less code, fixing as
-        // much, adding no more and changing the rhythm no more, is left out.
+        // much, adding no more and changing the rhythm no more in any way
+        // (warning, interval, priority), is left out.
         // A hazard only a function's calls make, from programs and blocks
         // that each move alone fixes nothing, gets no move.
         internal List<TaskMove> Moves()
@@ -351,7 +354,9 @@ namespace Cts.Analysis
                 .ThenBy(move => shifts[move].Item1).ThenBy(move => shifts[move].Item2).ThenBy(move => shifts[move].Item3).ThenBy(move => move.Taken)
                 .ThenBy(move => move.Code, StringComparer.OrdinalIgnoreCase).ThenBy(move => move.Task, StringComparer.OrdinalIgnoreCase).ToList();
             IEnumerable<string> Keys(List<TaskHazard> hazards) => hazards.Select(hazard => hazard.Key);
-            return moves.Where(move => !moves.Any(other => other.Taken < move.Taken && (!shifts[other].Item1 || shifts[move].Item1)
+            // One changes the rhythm no more than the other in any way: no warning the other lacks, no larger change of interval, no more priority steps.
+            bool Calmer(TaskMove one, TaskMove other) => (!shifts[one].Item1 || shifts[other].Item1) && shifts[one].Item2 <= shifts[other].Item2 && shifts[one].Item3 <= shifts[other].Item3;
+            return moves.Where(move => !moves.Any(other => other.Taken < move.Taken && Calmer(other, move)
                 && !Keys(move.Fixed).Except(Keys(other.Fixed)).Any() && !Keys(other.Added).Except(Keys(move.Added)).Any())).ToList();
         }
 
@@ -479,7 +484,7 @@ namespace Cts.Analysis
 
         // Two writes that store one literal in one part leave the same value
         // whichever comes last; a bit set in a word is no value of the word.
-        static bool Same(GlobalAccess a, GlobalAccess b) => a.Constant != null && a.Constant == b.Constant && a.Field.Equals(b.Field, StringComparison.OrdinalIgnoreCase);
+        static bool Same(GlobalAccess a, GlobalAccess b) => a.Constant != null && b.Constant != null && GlobalAccessIndex.Value(a.Constant) == GlobalAccessIndex.Value(b.Constant) && a.Field.Equals(b.Field, StringComparison.OrdinalIgnoreCase);
 
         // One program several tasks run is the program's hazard, not one of
         // the variables its own code (body, actions, methods) reaches.
@@ -514,12 +519,16 @@ namespace Cts.Analysis
                 }
             }
             var own = _instances.Values.FirstOrDefault(each => each.Item1 == Program(unit));
+            // A variable of the code's own, or of its block, hides a program
+            // of that name; a method's own hides the program's instance.
+            var seen = new HashSet<string>(_snapshot.MembersSeenBy(unit).Select(member => member.Name), StringComparer.OrdinalIgnoreCase);
+            var mine = new HashSet<string>(unit == own?.Item1 ? Enumerable.Empty<string>() : unit.Members().Select(member => member.Name), StringComparer.OrdinalIgnoreCase);
             foreach (Match call in Call.Matches(unit.Body.Text))
             {
                 var first = call.Groups["first"].Value;
                 var second = call.Groups["second"].Value;
-                var program = second.Length > 0 && _instances.TryGetValue(first, out var named) && named.Item2.ContainsKey(second) ? named : null;
-                var member = program != null ? program.Item2[second] : own != null && own.Item2.TryGetValue(first, out var bare) ? bare : null;
+                var program = second.Length > 0 && !seen.Contains(first) && _instances.TryGetValue(first, out var named) && named.Item2.ContainsKey(second) ? named : null;
+                var member = program != null ? program.Item2[second] : own != null && !mine.Contains(first) && own.Item2.TryGetValue(first, out var bare) ? bare : null;
                 if (member == null) continue;
                 yield return new GlobalAccess
                 {

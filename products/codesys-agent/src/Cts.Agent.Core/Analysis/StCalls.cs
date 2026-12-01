@@ -49,7 +49,8 @@ namespace Cts.Analysis
 
         static readonly Regex Callee = new Regex(@"[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)?\s*\G", RegexOptions.RightToLeft);
 
-        // The comma-separated arguments of an argument list, trimmed.
+        // The comma-separated arguments of an argument list, trimmed; a
+        // comma inside brackets (a[1, 2]) or a nested call parts none.
         internal static List<string> Arguments(string text) => Spans(text).Select(span => text.Substring(span.Key, span.Value)).ToList();
 
         // Where each comma-separated argument of an argument list starts,
@@ -69,8 +70,8 @@ namespace Cts.Analysis
             {
                 var character = text[index];
                 if (character == '\'' || character == '"') index = QuoteEnd(text, index);
-                else if (character == '(') depth++;
-                else if (character == ')') depth--;
+                else if (character == '(' || character == '[') depth++;
+                else if (character == ')' || character == ']') depth--;
                 else if (character == ',' && depth == 0)
                 {
                     Add(from, index);

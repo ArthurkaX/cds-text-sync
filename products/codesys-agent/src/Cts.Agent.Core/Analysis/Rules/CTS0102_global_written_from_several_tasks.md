@@ -26,10 +26,13 @@ run is reported once, by CTS0104, not here for each variable it writes.
 Writes that cannot lose anything are not reported:
 
 - Writes that all store one literal (`FALSE` in each task, `0` in each),
-  also through a `VAR_IN_OUT`: the same value stays whichever comes last. A
-  constant's name or an expression counts as any value.
-- A `BOOL` flag one task only sets and the other only clears, each store
-  under an `IF` or `CASE` (a request and its acknowledgement). Each store
+  also through a `VAR_IN_OUT`: the same value stays whichever comes last.
+  One value written two ways is one literal (`16#0F`, `INT#15` and `15`;
+  `TRUE` and `1` in a `BOOL`). A constant's name or an expression counts
+  as any value.
+- A `BOOL` flag one task only sets and the other only clears (`TRUE` or
+  `1`, `FALSE` or `0`, however written), each store under an `IF` or
+  `CASE` (a request and its acknowledgement). Each store
   is whole and the last one wins, as if the two came in that order; a set
   while the request is being served merges with it, as requests on a flag
   do. A number, a computed value, a task that stores both values, or a

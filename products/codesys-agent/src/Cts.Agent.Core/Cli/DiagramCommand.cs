@@ -66,12 +66,12 @@ namespace Cts.Cli
             new CliCommand
             {
                 Name = "diagram", Sub = "tasks", Arguments = "[NAME]", ArgumentLimit = 1,
-                ArgumentHelp = "A task (what it shares) or a GVL (its variables one by one)",
+                ArgumentHelp = "A task (what it shares), or a GVL or program (its variables one by one)",
                 Summary = "Draw what the tasks share as a mermaid flowchart, and how that changed since a commit (offline)",
                 Description = "A mermaid flowchart of the sync folder's project: each task, and each GVL whose variables the code of two or more "
                     + "tasks of one application reaches, a line per task and GVL with how many of them the task writes and reads; each program "
-                    + "two tasks run. What the Concurrency rules report (CTS0102-CTS0104) is red and counted as hazards. NAME draws what one task "
-                    + "shares, or one GVL's variables one by one. --since REF draws the version of a commit, branch or tag in the same picture: "
+                    + "two tasks run or whose block instance two call. What the Concurrency rules report (CTS0102-CTS0104) is red and counted as hazards. NAME draws what one task "
+                    + "shares, or one GVL's or program's variables one by one. --since REF draws the version of a commit, branch or tag in the same picture: "
                     + "what is gone dotted and grey, what is new thick, the counts as they were, and lists the hazards fixed and the new ones; "
                     + "the work tree and git's index stay as they are. --move CODE=TASK draws the project as it would be with CODE run by "
                     + "TASK alone among its application's tasks, against the project as it is (or as --since has it); --moves lists the moves "
@@ -99,7 +99,7 @@ namespace Cts.Cli
                 Summary = "Draw which folders of the project use which as a mermaid flowchart, and how that changed since a commit (offline)",
                 Description = "A mermaid flowchart of the sync folder's project: a node per folder right below its application (with all its "
                     + "subfolders) and one for the application itself, a line from a folder whose code refers to another's objects saying how "
-                    + "many calls, globals and types it uses there, each counted once per object that uses it. Two folders that use each other "
+                    + "many calls, globals, program variables and types it uses there, each counted once per object that uses it. Two folders that use each other "
                     + "are red and counted as loops (a global list's variable of another folder's type ties nothing); CTS0107 reports the few "
                     + "references that close a lopsided one. FOLDER draws that folder's objects, the folders that use them on the left and those "
                     + "they use on the right (a folder both ways is on both sides), so the references to cut show one by one. --since REF draws the version of a commit, branch or tag in the same picture: what is "

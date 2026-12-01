@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -48,7 +49,7 @@ namespace Cts.Analysis
         // number: any element), ".3" for a bit.
         internal string Field;
         internal bool Write;
-        // The literal an assignment stores (TRUE, 0, 2.5, 16#FF), in upper
+        // The literal an assignment stores (TRUE, 0, 2.5, 16#FF, INT#5), in upper
         // case; null for any other value or another kind of access.
         internal string Constant;
         // Handed to a VAR_IN_OUT the callee neither reads nor writes: the
@@ -201,7 +202,7 @@ namespace Cts.Analysis
                 }
                 // Through a VAR_IN_OUT the callee's writes and reads of the
                 // parameter reach the variable, each part it reaches once.
-                var use = Uses(argument.Callee, argument.Parameter, 0);
+                var use = Uses(argument.Callee, argument.Parameter);
                 var writes = Outermost(use.Writes.Select(write => write.Part).ToList());
                 var reads = Outermost(use.Reads).Where(read => !writes.Any(write => Holds(write, read))).ToList();
                 if (writes.Count + reads.Count == 0)
@@ -248,7 +249,7 @@ namespace Cts.Analysis
             }
         }
 
-        static readonly Regex Literal = new Regex(@"\G\s*:=\s*(?<value>TRUE|FALSE|[+-]?\d[\d_]*(?:\.[\d_]+)?(?:E[+-]?\d+)?|\d+#[0-9A-F_]+)\s*;", RegexOptions.IgnoreCase);
+        static readonly Regex Literal = new Regex(@"\G\s*:=\s*(?<value>(?:[A-Z_]\w*#)?(?:TRUE|FALSE|[+-]?\d[\d_]*(?:\.[\d_]+)?(?:E[+-]?\d+)?|\d+#[0-9A-F_]+))\s*;", RegexOptions.IgnoreCase);
 
         // The literal assigned to the name whose selectors end at end, if a
         // literal is all the statement stores.
@@ -263,7 +264,37 @@ namespace Cts.Analysis
             .Any(block => (block.Kind == "IF" || block.Kind == "CASE") && block.Branches.Any(branch => branch.Body <= offset && offset < branch.End));
 
         // The BOOL a literal stores: TRUE or 1, FALSE or 0; null for another.
-        internal static bool? Flag(string literal) => literal == "TRUE" || literal == "1" ? true : literal == "FALSE" || literal == "0" ? false : (bool?)null;
+        internal static bool? Flag(string literal)
+        {
+            var value = literal == null ? null : Value(literal);
+            return value == "1" ? true : value == "0" ? false : (bool?)null;
+        }
+
+        // A literal's value however it is written: INT#15, 16#0F, 2#1111,
+        // 15.0 and 1_5 are 15, TRUE is 1 (a part that holds both is a BOOL).
+        // A number too large to read stays as written.
+        internal static string Value(string literal)
+        {
+            var text = literal.Replace("_", "").ToUpperInvariant();
+            var hash = text.IndexOf('#');
+            if (hash > 0 && !char.IsDigit(text[0])) text = text.Substring(hash + 1);
+            if (text == "TRUE" || text == "FALSE") return text == "TRUE" ? "1" : "0";
+            hash = text.IndexOf('#');
+            if (hash > 0)
+            {
+                if (!int.TryParse(text.Substring(0, hash), NumberStyles.None, CultureInfo.InvariantCulture, out var radix) || radix < 2) return text;
+                ulong number = 0;
+                foreach (var digit in text.Substring(hash + 1))
+                {
+                    var at = "0123456789ABCDEF".IndexOf(digit);
+                    if (at < 0 || at >= radix || number > (ulong.MaxValue - (ulong)at) / (ulong)radix) return text;
+                    number = number * (ulong)radix + (ulong)at;
+                }
+                return number.ToString(CultureInfo.InvariantCulture);
+            }
+            if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)) return text;
+            return value == 0 ? "0" : value.ToString("0.############################", CultureInfo.InvariantCulture);
+        }
 
         // A condition's operand that needs a BOOL to hold one value: NOT x,
         // NOT(x), x, x = TRUE, x = FALSE.
@@ -372,13 +403,22 @@ namespace Cts.Analysis
         // What callee does with its VAR_IN_OUT parameter, in its own code
         // and in the callees it hands the parameter on to; a block's methods
         // and actions see it too.
-        Use Uses(Unit callee, string parameter, int depth)
+        Use Uses(Unit callee, string parameter) => Uses(callee, parameter, new List<string>(), out _);
+
+        // The same, *walking* the callees asked about on the way here. A
+        // callee that hands the parameter back to one of them adds nothing
+        // more there; *back* is how far up the walk that reached (its count
+        // when it reached none), and a use that leans on an unfinished one
+        // above is not kept: asked first, it would miss what that one does.
+        Use Uses(Unit callee, string parameter, List<string> walking, out int back)
         {
             var key = callee.Id + "\n" + parameter;
+            back = walking.Count;
             if (_uses.TryGetValue(key, out var known)) return known;
-            // A callee that hands it back in a cycle adds nothing.
-            var use = _uses[key] = new Use();
-            if (depth > 8) return use;
+            var at = walking.IndexOf(key);
+            if (at >= 0) { back = at; return null; }
+            walking.Add(key);
+            var use = new Use();
             var code = new[] { callee }.Concat(callee.Kind == Kinds.FunctionBlock ? _snapshot.OwnedBy(callee.QualifiedName) : Enumerable.Empty<Unit>());
             foreach (var unit in code.Where(each => Kinds.IsCallable(each.Kind) && !each.Body.IsEmpty))
             {
@@ -390,19 +430,23 @@ namespace Cts.Analysis
                 {
                     var below = Below(text, path, 1);
                     var argument = handed.FirstOrDefault(each => each.Start == path.Start && each.End == path.Selectors);
-                    var further = argument == null ? null : Uses(argument.Callee, argument.Parameter, depth + 1);
-                    if (further == use) continue;
-                    if (further != null)
+                    if (argument == null)
                     {
-                        var guarded = Conditional(unit, unit.Body.At(path.Start));
-                        use.Writes.AddRange(further.Writes.Select(write => new Store { Part = below + write.Part, Literal = write.Literal, Conditional = guarded || write.Conditional }));
-                        use.Reads.AddRange(further.Reads.Select(part => below + part));
+                        if (StBlocks.AssignedAt(text, path.Start, path.Selectors))
+                            use.Writes.Add(new Store { Part = below, Literal = Stored(text, path.Selectors), Conditional = Conditional(unit, unit.Body.At(path.Start)) });
+                        else use.Reads.Add(below);
+                        continue;
                     }
-                    else if (StBlocks.AssignedAt(text, path.Start, path.Selectors))
-                        use.Writes.Add(new Store { Part = below, Literal = Stored(text, path.Selectors), Conditional = Conditional(unit, unit.Body.At(path.Start)) });
-                    else use.Reads.Add(below);
+                    var further = Uses(argument.Callee, argument.Parameter, walking, out var reached);
+                    back = Math.Min(back, reached);
+                    if (further == null) continue;
+                    var guarded = Conditional(unit, unit.Body.At(path.Start));
+                    use.Writes.AddRange(further.Writes.Select(write => new Store { Part = below + write.Part, Literal = write.Literal, Conditional = guarded || write.Conditional }));
+                    use.Reads.AddRange(further.Reads.Select(part => below + part));
                 }
             }
+            walking.RemoveAt(walking.Count - 1);
+            if (back >= walking.Count) _uses[key] = use;
             return use;
         }
 

@@ -43,7 +43,7 @@ A `[WARN]` line (`warning` in `--json`, orange in `cts diagram view`) marks a mo
 - **Another kind of task.** A cyclic task and a freewheeling or event task run the code at paces that cannot be compared.
 - **More urgent.** At a higher priority (a lower number) the code now holds up the tasks it used to wait for.
 
-Moves that add nothing come first. Among those, the most fixed come first, then the least change of rhythm, then the least code moved. A move that another one does with less code and no worse rhythm is left out. The best move is often between two tasks of the same interval: two 2 ms tasks at different priorities that share half their globals are one task in practice.
+Moves that add nothing come first. Among those, the most fixed come first, then the least change of rhythm, then the least code moved. A move that another one does with less code is left out when that other one changes the rhythm no more in any way: no warning the first lacks, no larger change of interval and no more priority steps. The best move is often between two tasks of the same interval: two 2 ms tasks at different priorities that share half their globals are one task in practice.
 
 ## 3. Draw the result before changing anything
 
