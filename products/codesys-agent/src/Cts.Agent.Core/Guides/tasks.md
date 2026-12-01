@@ -13,7 +13,7 @@ cts diagram tasks GVL_HMI                                  (one GVL, variable by
 cts diagram tasks MainTask                                 (what one task shares, and with whom)
 ```
 
-- CTS0102: a global two tasks write. CTS0103: a structure, array or string one task writes and another reads. CTS0104: a program two tasks run, or a GVL's FB instance two tasks call.
+- CTS0102: a global two tasks write. CTS0103: a structure, array or string one task writes and another reads. CTS0104: a program two tasks run, or an FB instance of a GVL or a program two tasks call (`PRG_Main.fbAxis()` from another task).
 - A finding names, per task, the code that makes the access: `'Fast' (FB_Log.Save) and 'Slow' (Slow)`. That code, or the program or block that calls it, is what moves.
 - A global every task only reads is not a hazard and is not drawn.
 
@@ -61,7 +61,7 @@ Pick the smallest change that makes one task the only writer:
 
 - **Move the call.** Take the call of the block, function or method out of the program of one task and put it into the program of the other. Pass what it needs through variables that only one task writes.
 - **Make one task the owner.** Only the owner writes the variable. Another task that wants it changed sets a request flag that only it writes, and the owner acts on the flag and clears its own acknowledge. Two flags, one writer each.
-- **One instance per task.** An FB instance in a GVL that two tasks call becomes two instances, one in each task's program. Shared state goes through owned variables as above.
+- **One instance per task.** An FB instance in a GVL or a program that two tasks call becomes two instances, one in each task's program. Shared state goes through owned variables as above.
 - **Copy whole, then flip.** For a structure that one task writes and another reads, the writer fills one of two copies and then writes a single index naming the copy that is ready. The reader reads the index first, then that copy.
 - **Move a program.** A program runs in the tasks whose PouList names it, in their `.xml` under `Task Configuration`. To move it, cut its `<Single ...>` entry (the one holding its name) out of one task's PouList and paste it into the other's. For a program in two tasks, remove one entry. `cts import` carries the task objects. A task left with no program runs nothing: leave it, or delete it in the IDE.
 
@@ -80,6 +80,6 @@ cts import --dry-run -> cts import -> cts build
 
 ## What it does not see
 
-- Access through a pointer, a reference or a VAR_IN_OUT.
+- Access through a pointer or a reference. A variable handed to a VAR_IN_OUT counts as what the callee does with the parameter.
 - Tasks of different applications. They never share memory, so they are never counted together.
 - Timing. cts knows each task's interval and priority, but not how long its code runs.

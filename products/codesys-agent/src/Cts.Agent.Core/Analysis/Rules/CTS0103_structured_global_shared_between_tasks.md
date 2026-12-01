@@ -5,12 +5,23 @@ related: [CTS0102, CTS0104]
 
 ## What it is
 
-A GVL variable of a structure (or union), array or string type that one task
+A GVL variable of a structure (or union), array or string type that a task
 of an application writes, whole or in part, and another task of the same
-application reads, where the writer changes several parts the reader reads,
-or one part too big to write in one step (a whole structure, a string). A read
-of one `INT` field, or a write of one, sees the field whole and is not
-reported. A variable two tasks write is CTS0102's instead.
+application reads, where the read can take in part old and part new values:
+
+- one piece of code (a POU, method or action) changes several parts and one
+  piece of code in the other task reads at least two of them, or
+- a whole structure, array or string is copied on one side and meets
+  several parts the other side writes or reads, or a whole copy on the
+  other side.
+
+A read of one `INT` field, or a write of one, sees the field whole, and so do
+flags set by different code: each is a value of its own. A variable whose
+type is a number or a word is never reported, its bits included; two members
+of one union are one part. Several tasks that write different parts of the
+variable are listed together as writers; tasks that write the same part are
+CTS0102's instead. A variable handed to a `VAR_IN_OUT` counts as what the
+callee does with the parameter: read, written, or not touched at all.
 
 ## Why it is dangerous
 

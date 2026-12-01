@@ -5,6 +5,18 @@ using System.Text.RegularExpressions;
 
 namespace Cts.Analysis
 {
+    // A variable handed to a callee's VAR_IN_OUT: the callee reaches it
+    // through the parameter.
+    internal sealed class InOutArgument
+    {
+        internal Unit Callee;
+        internal string Parameter, Name;
+        // A CONSTANT parameter the callee only reads.
+        internal bool Constant;
+        // Where the argument stands in the caller's body text.
+        internal int Start, End;
+    }
+
     // Who calls whom among the project's POUs, from the implementations:
     // calls resolve against project units and declared FB instances only, so
     // an unknown library or dynamic call adds no edge.
@@ -65,7 +77,11 @@ namespace Cts.Analysis
         // The variables unit hands to a project callee's VAR_IN_OUT (not
         // CONSTANT), whole or a member or element of one: the callee may
         // change them (Logger(io := table), Copy(table[1])).
-        internal IEnumerable<string> InOutArguments(Unit unit)
+        internal IEnumerable<string> InOutArguments(Unit unit) => InOut(unit).Where(argument => !argument.Constant).Select(argument => argument.Name);
+
+        // Each variable, whole or a member or element of one, unit hands to
+        // a project callee's VAR_IN_OUT.
+        internal IEnumerable<InOutArgument> InOut(Unit unit)
         {
             if (!Sites.TryGetValue(Key(unit.QualifiedName), out var sites)) yield break;
             var text = unit.Body.Text;
@@ -74,19 +90,24 @@ namespace Cts.Analysis
                 var callee = _snapshot.ByName(site.Item1).FirstOrDefault(found => Kinds.IsCallable(found.Kind));
                 if (callee == null) continue;
                 var parameters = callee.VarBlocks.Where(block => block.Scope == "VAR_INPUT" || block.Scope == "VAR_IN_OUT")
-                    .SelectMany(block => block.Members.Select(member => Tuple.Create(member.Name, block.Scope == "VAR_IN_OUT" && !block.Constant))).ToList();
+                    .SelectMany(block => block.Members.Select(member => Tuple.Create(member.Name, block.Scope == "VAR_IN_OUT", block.Constant))).ToList();
                 var opening = site.Item2 - unit.Body.Base + site.Item3.Length - 1;
                 var close = StCalls.Close(text, opening);
                 if (close < 0) continue;
-                var arguments = StCalls.Arguments(text.Substring(opening + 1, close - opening - 1));
-                for (var index = 0; index < arguments.Count; index++)
+                var spans = StCalls.Spans(text.Substring(opening + 1, close - opening - 1));
+                for (var index = 0; index < spans.Count; index++)
                 {
-                    var named = NamedArgument.Match(arguments[index]);
+                    var start = opening + 1 + spans[index].Key;
+                    var argument = text.Substring(start, spans[index].Value);
+                    var named = NamedArgument.Match(argument);
                     var parameter = named.Success
                         ? parameters.FirstOrDefault(item => item.Item1.Equals(named.Groups["parameter"].Value, StringComparison.OrdinalIgnoreCase))
                         : index < parameters.Count ? parameters[index] : null;
-                    var variable = Variable.Match(named.Success ? named.Groups["value"].Value.Trim() : arguments[index]);
-                    if (parameter != null && parameter.Item2 && variable.Success) yield return variable.Groups["name"].Value;
+                    if (named.Success) start += named.Groups["value"].Index;
+                    var value = named.Success ? named.Groups["value"].Value.TrimEnd() : argument;
+                    var variable = Variable.Match(value);
+                    if (parameter != null && parameter.Item2 && variable.Success)
+                        yield return new InOutArgument { Callee = callee, Parameter = parameter.Item1, Constant = parameter.Item3, Name = variable.Groups["name"].Value, Start = start, End = start + value.Length };
                 }
             }
         }

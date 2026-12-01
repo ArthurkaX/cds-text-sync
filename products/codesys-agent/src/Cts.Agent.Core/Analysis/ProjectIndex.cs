@@ -48,6 +48,15 @@ namespace Cts.Analysis
         // number: any element), ".3" for a bit.
         internal string Field;
         internal bool Write;
+        // The literal an assignment stores (TRUE, 0, 2.5, 16#FF), in upper
+        // case; null for any other value or another kind of access.
+        internal string Constant;
+        // Handed to a VAR_IN_OUT the callee neither reads nor writes: the
+        // code names the variable and reaches none of it.
+        internal bool Handed;
+        // The callee whose VAR_IN_OUT takes the variable and reaches the
+        // part; null where this code reaches it itself.
+        internal Unit Through;
         internal int Offset, EndOffset;
         // Qualified paths are explicit; a bare name is resolved by being unique.
         internal string Confidence;
@@ -61,10 +70,14 @@ namespace Cts.Analysis
         readonly Dictionary<string, Tuple<Unit, VarMember>> _bare = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> _ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly Snapshot _snapshot;
+        readonly ExecutionGraph _graph;
+        // What a callee does with a VAR_IN_OUT, by its id and the parameter.
+        readonly Dictionary<string, Use> _uses = new Dictionary<string, Use>(StringComparer.OrdinalIgnoreCase);
 
-        internal GlobalAccessIndex(Snapshot snapshot)
+        internal GlobalAccessIndex(Snapshot snapshot, ExecutionGraph graph)
         {
             _snapshot = snapshot;
+            _graph = graph;
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsGlobals(unit.Kind)))
                 foreach (var member in unit.Members().Where(m => m.Name.Length > 0))
                 {
@@ -88,8 +101,9 @@ namespace Cts.Analysis
             return _ambiguous.Contains(parts[0]) ? null : _bare.TryGetValue(parts[0], out var bare) ? bare : null;
         }
 
-        // Selectors with each index a number ("[3]") or any element ("[]"),
-        // an index that holds brackets of its own ("a[b[i]]") taken whole.
+        // Selectors with each index a number ("[3]", "[-1]", "[1,2]") or any
+        // element ("[]"), an index that holds brackets of its own
+        // ("a[b[i]]") taken whole.
         static string Indexes(string selectors)
         {
             var text = new StringBuilder();
@@ -101,32 +115,41 @@ namespace Cts.Analysis
                 for (; end < selectors.Length; end++)
                     if (selectors[end] == '[') depth++;
                     else if (selectors[end] == ']' && --depth == 0) break;
-                var index = selectors.Substring(i + 1, Math.Max(0, Math.Min(end, selectors.Length) - i - 1));
-                text.Append(index.Length > 0 && index.All(char.IsDigit) ? "[" + index + "]" : "[]");
+                var index = Regex.Replace(selectors.Substring(i + 1, Math.Max(0, Math.Min(end, selectors.Length) - i - 1)), @"\s+", "");
+                text.Append(Numbered.IsMatch(index) ? "[" + index + "]" : "[]");
                 i = end;
             }
             return text.ToString();
         }
 
         static readonly Regex Step = new Regex(@"\[[^\]]*\]|\.[^.\[]+");
+        static readonly Regex Numbered = new Regex(@"^-?\d+(?:,-?\d+)*$");
 
-        // Two parts of one variable overlap: one holds the other.
-        internal static bool Overlap(string a, string b) => Holds(a, b) || Holds(b, a);
+        // Two parts of one variable overlap: one holds the other, any
+        // element meeting every element ("[1][]" and "[][2]" overlap).
+        internal static bool Overlap(string a, string b)
+        {
+            var one = Step.Matches(a);
+            var other = Step.Matches(b);
+            for (var i = 0; i < Math.Min(one.Count, other.Count); i++)
+                if (!Same(one[i].Value, other[i].Value) && !(one[i].Value[0] == '[' && other[i].Value[0] == '[' && (one[i].Value == "[]" || other[i].Value == "[]"))) return false;
+            return true;
+        }
 
-        // The part is the other or holds it: all of it holds every field, an
-        // element "[]" may be any "[3]", "[3]" is not "[4]".
+        // The part is the other or holds it: all of it holds every field,
+        // any element "[]" holds "[3]", but "[3]" does not hold "[]" and is
+        // not "[4]".
         internal static bool Holds(string outer, string inner)
         {
             var steps = Step.Matches(outer);
             var below = Step.Matches(inner);
             if (steps.Count > below.Count) return false;
             for (var i = 0; i < steps.Count; i++)
-            {
-                string a = steps[i].Value, b = below[i].Value;
-                if (!a.Equals(b, StringComparison.OrdinalIgnoreCase) && !(a[0] == '[' && b[0] == '[' && (a == "[]" || b == "[]"))) return false;
-            }
+                if (!Same(steps[i].Value, below[i].Value) && !(steps[i].Value == "[]" && below[i].Value[0] == '[')) return false;
             return true;
         }
+
+        static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
 
         // Every global variable a bare name reaches, a name two GVLs declare
         // once.
@@ -143,32 +166,130 @@ namespace Cts.Analysis
             // A method's or action's names include its block's or program's own.
             var locals = new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
             var text = section.Text;
-            foreach (Match match in PathName.Matches(text))
+            var handed = _graph.InOut(unit).ToList();
+            foreach (var path in Paths(text))
             {
-                // A field of something else (a[i].x, p^.x) or an argument's
-                // name (fb(x := 1), fb(Q => y)) is no global.
-                if (StBlocks.Before(text, match.Index) == '.') continue;
-                var end = match.Index + match.Length;
-                if (StBlocks.LabelsArgument(text, end) || StBlocks.Before(text, match.Index) is char open && (open == '(' || open == ',') && StBlocks.AssignsAt(text, end)) continue;
-                var parts = match.Groups["path"].Value.Split('.').Select(part => part.Trim()).ToArray();
-                var resolved = Resolve(parts, locals, out var qualified, out var used);
+                var resolved = Resolve(path.Parts, locals, out var qualified, out var used);
                 if (resolved == null) continue;
-                var selectors = StBlocks.SelectorsEnd(text, end);
-                var below = string.Concat(parts.Skip(used).Select(part => "." + part)) + Regex.Replace(text.Substring(end, selectors - end), @"\s+", "");
-                found.Add(new GlobalAccess
+                GlobalAccess Access(string field, bool write) => new GlobalAccess
                 {
-                    Unit = unit, Global = resolved.Item1, Member = resolved.Item2, Target = string.Join(".", parts),
-                    Field = Indexes(below).Replace("^", ""),
+                    Unit = unit, Global = resolved.Item1, Member = resolved.Item2, Target = string.Join(".", path.Parts), Field = field, Write = write,
+                    Offset = section.At(path.Start), EndOffset = section.At(path.End),
+                    Confidence = qualified ? "high" : "medium",
+                };
+                var field = Below(text, path, used);
+                var argument = handed.FirstOrDefault(each => each.Start == path.Start && each.End == path.Selectors);
+                if (argument == null)
+                {
                     // An element or a field below it written is the variable
                     // written. An address handed on (ADR) is mostly a copy's
                     // source, so it is no write.
-                    Write = StBlocks.AssignedAt(text, match.Index, selectors),
-                    Offset = section.At(match.Index), EndOffset = section.At(match.Index + match.Length),
-                    Confidence = qualified ? "high" : "medium",
-                });
+                    var direct = Access(field, StBlocks.AssignedAt(text, path.Start, path.Selectors));
+                    direct.Constant = Stored(text, path.Selectors);
+                    found.Add(direct);
+                    continue;
+                }
+                // Through a VAR_IN_OUT the callee's writes and reads of the
+                // parameter reach the variable, each part it reaches once.
+                var use = Uses(argument.Callee, argument.Parameter, 0);
+                var writes = Outermost(use.Writes);
+                var reads = Outermost(use.Reads).Where(read => !writes.Any(write => Holds(write, read))).ToList();
+                if (writes.Count + reads.Count == 0)
+                {
+                    var untouched = Access(field, false);
+                    untouched.Handed = true;
+                    found.Add(untouched);
+                    continue;
+                }
+                foreach (var part in writes.Select(part => Access(field + part, true)).Concat(reads.Select(part => Access(field + part, false))))
+                {
+                    part.Through = argument.Callee;
+                    found.Add(part);
+                }
             }
             return found;
         }
+
+        // A variable path in implementation text: its names, where it
+        // starts, where the names end and where its selectors do.
+        sealed class NamedPath
+        {
+            internal string[] Parts;
+            internal int Start, End, Selectors;
+        }
+
+        // Each path the text names that may be a variable: not a field of
+        // something else (a[i].x, p^.x) and not an argument's name
+        // (fb(x := 1), fb(Q => y)).
+        static IEnumerable<NamedPath> Paths(string text)
+        {
+            foreach (Match match in PathName.Matches(text))
+            {
+                if (StBlocks.Before(text, match.Index) == '.') continue;
+                var end = match.Index + match.Length;
+                if (StBlocks.LabelsArgument(text, end) || StBlocks.Before(text, match.Index) is char open && (open == '(' || open == ',') && StBlocks.AssignsAt(text, end)) continue;
+                yield return new NamedPath { Parts = match.Groups["path"].Value.Split('.').Select(part => part.Trim()).ToArray(), Start = match.Index, End = end, Selectors = StBlocks.SelectorsEnd(text, end) };
+            }
+        }
+
+        static readonly Regex Literal = new Regex(@"\G\s*:=\s*(?<value>TRUE|FALSE|[+-]?\d[\d_]*(?:\.[\d_]+)?(?:E[+-]?\d+)?|\d+#[0-9A-F_]+)\s*;", RegexOptions.IgnoreCase);
+
+        // The literal assigned to the name whose selectors end at end, if a
+        // literal is all the statement stores.
+        static string Stored(string text, int end)
+        {
+            var match = Literal.Match(text, end);
+            return match.Success ? match.Groups["value"].Value.ToUpperInvariant() : null;
+        }
+
+        // The part of the variable a path reaches past its first *used* names.
+        static string Below(string text, NamedPath path, int used) =>
+            Indexes(string.Concat(path.Parts.Skip(used).Select(part => "." + part)) + Regex.Replace(text.Substring(path.End, path.Selectors - path.End), @"\s+", "")).Replace("^", "");
+
+        // The parts of a VAR_IN_OUT a callee writes and those it reads, below
+        // the parameter: "" for all of it, ".x", "[]".
+        sealed class Use
+        {
+            internal readonly List<string> Writes = new List<string>(), Reads = new List<string>();
+        }
+
+        // What callee does with its VAR_IN_OUT parameter, in its own code
+        // and in the callees it hands the parameter on to; a block's methods
+        // and actions see it too.
+        Use Uses(Unit callee, string parameter, int depth)
+        {
+            var key = callee.Id + "\n" + parameter;
+            if (_uses.TryGetValue(key, out var known)) return known;
+            // A callee that hands it back in a cycle adds nothing.
+            var use = _uses[key] = new Use();
+            if (depth > 8) return use;
+            var code = new[] { callee }.Concat(callee.Kind == Kinds.FunctionBlock ? _snapshot.OwnedBy(callee.QualifiedName) : Enumerable.Empty<Unit>());
+            foreach (var unit in code.Where(each => Kinds.IsCallable(each.Kind) && !each.Body.IsEmpty))
+            {
+                // A method's own variable of that name hides the block's.
+                if (unit != callee && unit.Members().Any(member => member.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase))) continue;
+                var text = unit.Body.Text;
+                var handed = _graph.InOut(unit).ToList();
+                foreach (var path in Paths(text).Where(each => each.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var below = Below(text, path, 1);
+                    var argument = handed.FirstOrDefault(each => each.Start == path.Start && each.End == path.Selectors);
+                    var further = argument == null ? null : Uses(argument.Callee, argument.Parameter, depth + 1);
+                    if (further == use) continue;
+                    if (further != null)
+                    {
+                        use.Writes.AddRange(further.Writes.Select(part => below + part));
+                        use.Reads.AddRange(further.Reads.Select(part => below + part));
+                    }
+                    else (StBlocks.AssignedAt(text, path.Start, path.Selectors) ? use.Writes : use.Reads).Add(below);
+                }
+            }
+            return use;
+        }
+
+        // The parts no other of them holds, each once.
+        static List<string> Outermost(List<string> parts) =>
+            parts.Distinct(StringComparer.OrdinalIgnoreCase).Where(part => !parts.Any(other => !other.Equals(part, StringComparison.OrdinalIgnoreCase) && Holds(other, part))).ToList();
     }
 
     // FB types, global members and pointers several rules look up.

@@ -3,12 +3,12 @@ using System.Linq;
 
 namespace Cts.Analysis.Rules
 {
-    // One program, or one function block instance a GVL declares, run by
+    // One program, or one function block instance a GVL or a program declares, run by
     // two or more tasks of one application: its variables are one set both
     // change, and a task can interrupt the other in the middle of its code.
     internal sealed class CTS0104 : Rule
     {
-        internal CTS0104() : base("CTS0104", "Program or global instance run from several tasks", Analysis.Severity.Danger, "Concurrency", "A program or a GVL's function block instance runs in two or more tasks and shares its state between them.", Analysis.Kinds.Program, Analysis.Kinds.Gvl, Analysis.Kinds.GvlPersistent)
+        internal CTS0104() : base("CTS0104", "Program or global instance run from several tasks", Analysis.Severity.Danger, "Concurrency", "A program, or a function block instance of a GVL or a program, runs in two or more tasks and shares its state between them.", Analysis.Kinds.Program, Analysis.Kinds.Gvl, Analysis.Kinds.GvlPersistent)
         {
             Requires = new[] { Needs.Declarations, Needs.ExecutionGraph };
         }

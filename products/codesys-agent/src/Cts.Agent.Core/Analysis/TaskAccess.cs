@@ -82,7 +82,7 @@ namespace Cts.Analysis
     {
         //: Kind: a global two tasks write (CTS0102); a structure, array or
         //: string one writes and another reads (CTS0103); a program two run,
-        //: a GVL's block instance two call (CTS0104).
+        //: a block instance of a GVL or a program two call (CTS0104).
         internal const string Written = "written", Torn = "torn", Program = "program", Instance = "instance";
         internal string Kind;
         // The GVL the global is in, or the program.
@@ -398,63 +398,124 @@ namespace Cts.Analysis
                 // nothing: only the parts two accesses both reach count.
                 var parts = shared.ByTask.Values.SelectMany(list => list).Distinct().ToDictionary(access => access, access => Reach(shared.Member.Type, access.Field ?? ""));
                 bool Meet(GlobalAccess a, GlobalAccess b) => GlobalAccessIndex.Overlap(parts[a].Item1, parts[b].Item1);
-                var written = false;
                 foreach (var tasks in ByApplication(shared.With(access => true)))
                 {
                     var writes = new HashSet<GlobalAccess>();
                     foreach (var a in tasks)
                         foreach (var b in tasks.Where(b => b != a))
                             foreach (var write in shared.ByTask[a].Where(access => access.Write))
-                                if (shared.ByTask[b].Any(other => other.Write && Meet(write, other))) writes.Add(write);
+                                if (shared.ByTask[b].Any(other => other.Write && Meet(write, other) && !Same(write, other))) writes.Add(write);
                     var writers = tasks.Where(task => shared.ByTask[task].Any(writes.Contains)).ToList();
-                    // One program several tasks run is the program's hazard.
-                    var code = writes.Select(access => access.Unit).Distinct().ToList();
-                    if (writers.Count < 2 || code.Count == 1 && code[0].Kind == Kinds.Program) continue;
-                    written = true;
-                    hazards.Add(new TaskHazard { Kind = TaskHazard.Written, Unit = shared.Gvl, Shared = shared, Tasks = writers, Which = writes.Contains });
-                }
-                // Two writers are the Written hazard.
-                if (!written)
-                    foreach (var tasks in ByApplication(shared.With(access => true)))
+                    if (writers.Count > 1 && !OneProgram(writes))
                     {
-                        // A read sees a mix when the writer changes several
-                        // parts it reads, or one too big to write at once:
-                        // a read of one INT, or a write of one, sees it whole.
-                        var torn = new HashSet<GlobalAccess>();
-                        // A function both run puts its reads under both: the
-                        // tasks come from the pairs, not from the accesses.
-                        var writers = new List<PlcTask>();
-                        var readers = new List<PlcTask>();
-                        bool Many(List<GlobalAccess> accesses) => accesses.Any(access => Structured(parts[access].Item2) != null)
-                            || accesses.Select(access => access.Field ?? "").Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
-                        foreach (var a in tasks)
-                            foreach (var b in tasks.Where(b => b != a))
-                            {
-                                var writes = shared.ByTask[a].Where(write => write.Write && shared.ByTask[b].Any(read => !read.Write && GlobalAccessIndex.Overlap(write.Field ?? "", read.Field ?? ""))).ToList();
-                                var reads = shared.ByTask[b].Where(read => !read.Write && writes.Any(write => GlobalAccessIndex.Overlap(write.Field ?? "", read.Field ?? ""))).ToList();
-                                if (!Many(writes) || !Many(reads)) continue;
-                                torn.UnionWith(writes);
-                                torn.UnionWith(reads);
-                                if (!writers.Contains(a)) writers.Add(a);
-                                if (!readers.Contains(b)) readers.Add(b);
-                            }
-                        if (torn.Count == 0) continue;
-                        var what = Structured(shared.Member.Type) ?? "a structure";
-                        writers = tasks.Where(writers.Contains).ToList();
-                        readers = tasks.Where(readers.Contains).ToList();
-                        hazards.Add(new TaskHazard { Kind = TaskHazard.Torn, Unit = shared.Gvl, Shared = shared, Tasks = writers, Readers = readers, What = what,
-                            Which = access => access.Write && torn.Contains(access), Reads = access => !access.Write && torn.Contains(access) });
+                        hazards.Add(new TaskHazard { Kind = TaskHazard.Written, Unit = shared.Gvl, Shared = shared, Tasks = writers, Which = writes.Contains });
+                        continue;
                     }
+                    // Else one task writes and others read: a number or a
+                    // word's bits are written whole.
+                    if (StDeclarations.ClassifyType(Resolved(shared.Member.Type) ?? "").Kind == "scalar" && Structured(shared.Member.Type) == null) continue;
+                    var torn = new HashSet<GlobalAccess>();
+                    // A function both run puts its reads under both: the
+                    // tasks come from the pairs, not from the accesses.
+                    var writing = new List<PlcTask>();
+                    var readers = new List<PlcTask>();
+                    bool Whole(GlobalAccess access) => Structured(parts[access].Item2) != null;
+                    foreach (var a in tasks)
+                        foreach (var b in tasks.Where(b => b != a))
+                        {
+                            var found = new HashSet<GlobalAccess>();
+                            foreach (var writer in shared.ByTask[a].Where(access => access.Write).GroupBy(access => access.Unit))
+                                foreach (var reader in shared.ByTask[b].Where(access => !access.Write).GroupBy(access => access.Unit))
+                                {
+                                    var met = writer.SelectMany(write => reader.Where(read => Meet(write, read)).Select(read => Tuple.Create(write, read))).ToList();
+                                    int Parts(IEnumerable<GlobalAccess> accesses) => accesses.Select(access => parts[access].Item1).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                                    // Copied whole, a part takes in all it
+                                    // holds of the other side at once.
+                                    bool Takes(GlobalAccess access, Func<Tuple<GlobalAccess, GlobalAccess>, GlobalAccess> other) =>
+                                        Whole(access) && Parts(met.Where(pair => pair.Item1 == access || pair.Item2 == access).Select(other)) > 1;
+                                    // A read sees a mix when one piece of code
+                                    // reads several parts another changes in
+                                    // one, or a whole structure, array or
+                                    // string meets another: flags set by
+                                    // different code, or one INT, are seen
+                                    // whole.
+                                    var several = Parts(met.Select(pair => pair.Item1)) > 1 && Parts(met.Select(pair => pair.Item2)) > 1;
+                                    foreach (var pair in met.Where(pair => several || Whole(pair.Item1) && Whole(pair.Item2)
+                                        || Takes(pair.Item1, each => each.Item2) || Takes(pair.Item2, each => each.Item1)))
+                                    {
+                                        found.Add(pair.Item1);
+                                        found.Add(pair.Item2);
+                                    }
+                                }
+                            if (found.Count == 0 || OneProgram(found)) continue;
+                            torn.UnionWith(found);
+                            if (!writing.Contains(a)) writing.Add(a);
+                            if (!readers.Contains(b)) readers.Add(b);
+                        }
+                    if (torn.Count == 0) continue;
+                    hazards.Add(new TaskHazard { Kind = TaskHazard.Torn, Unit = shared.Gvl, Shared = shared, Tasks = tasks.Where(writing.Contains).ToList(), Readers = tasks.Where(readers.Contains).ToList(),
+                        What = Structured(shared.Member.Type) ?? "a structure", Which = access => access.Write && torn.Contains(access), Reads = access => !access.Write && torn.Contains(access) });
+                }
                 if (MayBeBlock(shared.Member.Type, blocks))
                     foreach (var callers in ByApplication(shared.With(IsCall)).Where(group => group.Count > 1))
                     {
-                        // One program several tasks run is the program's hazard.
-                        var code = callers.SelectMany(task => shared.ByTask[task].Where(IsCall).Select(access => access.Unit)).Distinct().ToList();
-                        if (code.Count == 1 && code[0].Kind == Kinds.Program) continue;
+                        if (OneProgram(callers.SelectMany(task => shared.ByTask[task].Where(IsCall)))) continue;
                         hazards.Add(new TaskHazard { Kind = TaskHazard.Instance, Unit = shared.Gvl, Shared = shared, Tasks = callers, Which = IsCall });
                     }
             }
             return hazards;
+        }
+
+        // Two writes that store one literal in one part leave the same value
+        // whichever comes last; a bit set in a word is no value of the word.
+        static bool Same(GlobalAccess a, GlobalAccess b) => a.Constant != null && a.Constant == b.Constant && a.Field.Equals(b.Field, StringComparison.OrdinalIgnoreCase);
+
+        // One program several tasks run is the program's hazard, not one of
+        // the variables its own code (body, actions, methods) reaches.
+        bool OneProgram(IEnumerable<GlobalAccess> accesses)
+        {
+            var code = accesses.Select(access => Program(access.Unit)).Distinct().ToList();
+            return code.Count == 1 && code[0]?.Kind == Kinds.Program;
+        }
+
+        Unit Program(Unit unit) => unit.Kind == Kinds.Program ? unit : _snapshot.InstanceOwner(unit);
+
+        static readonly Regex Call = new Regex(@"(?<![\w.])(?<first>[A-Za-z_]\w*)(?:\s*\.\s*(?<second>[A-Za-z_]\w*))?(?:\s*\.\s*[A-Za-z_]\w*)?(?=\s*\()");
+
+        // Each program by name, with the members that may be block instances.
+        Dictionary<string, Tuple<Unit, Dictionary<string, VarMember>>> _instances;
+
+        // Calls of a block instance a program declares, as accesses of the
+        // program's variable: PROG.fbInst(...) or PROG.fbInst.Method() from
+        // any code, fbInst(...) from the program's own body, its actions and
+        // methods. The instance is one, whichever task makes the call.
+        IEnumerable<GlobalAccess> Instances(Unit unit)
+        {
+            if (_instances == null)
+            {
+                var blocks = ProjectLookup.FunctionBlockTypes(_snapshot.Units);
+                _instances = new Dictionary<string, Tuple<Unit, Dictionary<string, VarMember>>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var program in _snapshot.Units.Where(each => each.Kind == Kinds.Program))
+                {
+                    var members = new Dictionary<string, VarMember>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var member in program.Members().Where(member => member.Name.Length > 0 && MayBeBlock(member.Type, blocks))) members[member.Name] = member;
+                    _instances[program.Header.Success ? program.Header.Groups["name"].Value : Snapshot.LastSegment(program.QualifiedName)] = Tuple.Create(program, members);
+                }
+            }
+            var own = _instances.Values.FirstOrDefault(each => each.Item1 == Program(unit));
+            foreach (Match call in Call.Matches(unit.Body.Text))
+            {
+                var first = call.Groups["first"].Value;
+                var second = call.Groups["second"].Value;
+                var program = second.Length > 0 && _instances.TryGetValue(first, out var named) && named.Item2.ContainsKey(second) ? named : null;
+                var member = program != null ? program.Item2[second] : own != null && own.Item2.TryGetValue(first, out var bare) ? bare : null;
+                if (member == null) continue;
+                yield return new GlobalAccess
+                {
+                    Unit = unit, Global = (program ?? own).Item1, Member = member, Target = Regex.Replace(call.Value, @"\s+", ""), Field = "",
+                    Offset = unit.Body.At(call.Index), EndOffset = unit.Body.At(call.Index + call.Length), Confidence = "high",
+                };
+            }
         }
 
         // Whether a variable of the type may be a block instance: a block of
@@ -485,12 +546,13 @@ namespace Cts.Analysis
         }
 
         // The part of a variable of the type a field path reaches, as a path
-        // one write takes whole, and its type (null when unknown): a BIT
-        // field or a bit of a word is a write of its structure or word, of
-        // type BOOL to a reader.
+        // one write takes whole, and the type of what the path names (null
+        // when unknown): a member of a union is the union, a BIT field or a
+        // bit of a word is a write of its structure or word, of type BOOL.
         internal Tuple<string, string> Reach(string type, string field)
         {
             var path = "";
+            var union = false;
             foreach (Match step in Step.Matches(field))
             {
                 var resolved = Resolved(type);
@@ -498,21 +560,23 @@ namespace Cts.Analysis
                 if (step.Value[0] == '[')
                 {
                     type = shape?.Kind == "array" ? shape.Element : null;
-                    path += step.Value;
+                    if (!union) path += step.Value;
                     continue;
                 }
                 var name = step.Value.Substring(1);
                 if (char.IsDigit(name[0])) { type = "BOOL"; break; }
                 var named = shape?.Kind == "ref" ? _snapshot.ByName(Snapshot.LastSegment(shape.Name)).FirstOrDefault(unit => unit.Kind == Kinds.Struct || unit.Kind == Kinds.Union) : null;
+                // The members of a union are one memory, written as one.
+                union |= named?.Kind == Kinds.Union;
                 var member = named?.Dut?.Fields.FirstOrDefault(each => each.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (member != null && member.Type.Trim().Equals("BIT", StringComparison.OrdinalIgnoreCase)) { type = "BOOL"; break; }
                 type = member?.Type;
-                path += step.Value;
+                if (!union) path += step.Value;
             }
             return Tuple.Create(path, type);
         }
 
-        static readonly Regex Step = new Regex(@"\[\d*\]|\.\w+");
+        static readonly Regex Step = new Regex(@"\[[^\]]*\]|\.\w+");
 
         // The type an alias stands for, or the type itself.
         string Resolved(string type)
@@ -564,8 +628,9 @@ namespace Cts.Analysis
             {
                 var running = Running(unit);
                 if (running.Count == 0) continue;
-                if (!_accesses.TryGetValue(unit, out var accesses)) _accesses[unit] = accesses = _globals.AccessesFor(unit);
-                foreach (var access in accesses)
+                if (!_accesses.TryGetValue(unit, out var accesses)) _accesses[unit] = accesses = _globals.AccessesFor(unit).Concat(Instances(unit)).ToList();
+                // A variable handed on untouched is shared with no one.
+                foreach (var access in accesses.Where(access => !access.Handed))
                 {
                     var key = access.Global.Id + "\n" + access.Member.Name;
                     if (!byKey.TryGetValue(key, out var global))

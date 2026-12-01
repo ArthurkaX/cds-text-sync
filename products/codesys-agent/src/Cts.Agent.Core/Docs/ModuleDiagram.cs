@@ -148,8 +148,11 @@ namespace Cts.Docs
         }
 
         // The model of one version, which Render draws.
-        internal static ProjectStructure Structure(Snapshot snapshot) =>
-            new ProjectStructure(snapshot, new ExecutionGraph(snapshot), new GlobalAccessIndex(snapshot), TaskAccess.Read(snapshot.Root));
+        internal static ProjectStructure Structure(Snapshot snapshot)
+        {
+            var graph = new ExecutionGraph(snapshot);
+            return new ProjectStructure(snapshot, graph, new GlobalAccessIndex(snapshot, graph), TaskAccess.Read(snapshot.Root));
+        }
 
         // The folder *name* names: its name, or its path in the view.
         static string Named(ProjectStructure structure, string name) => structure.Folders().Select(pair => pair.Key)

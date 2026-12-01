@@ -89,7 +89,7 @@ namespace Cts.Analysis
 
         internal ExecutionGraph Graph => _graph ?? (_graph = new ExecutionGraph(Snapshot));
         internal ExternalReferences External => _external ?? (_external = new ExternalReferences(Snapshot.Root));
-        internal GlobalAccessIndex Globals => _globals ?? (_globals = new GlobalAccessIndex(Snapshot));
+        internal GlobalAccessIndex Globals => _globals ?? (_globals = new GlobalAccessIndex(Snapshot, Graph));
         internal Dictionary<string, EnumType> Enums => _enums ?? (_enums = EnumType.Read(Snapshot));
         internal TaskAccess Tasks => _tasks ?? (_tasks = new TaskAccess(Snapshot, Graph, Globals));
         internal ProjectStructure Structure => _structure ?? (_structure = new ProjectStructure(Snapshot, Graph, Globals, TaskAccess.Read(Snapshot.Root)));

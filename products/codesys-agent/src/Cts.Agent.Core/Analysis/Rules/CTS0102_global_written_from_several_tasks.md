@@ -11,13 +11,21 @@ their code calls: function blocks (by type, whichever instance), methods,
 actions and functions. Each task in the message lists the code that writes.
 
 Only a part both tasks write counts: one task that writes `stCmd.xStart` and
-another that writes `stCmd.xStop` share nothing, while two `BIT` fields or two
-bits of one word are one write. Elements with different numbers (`a[1]`,
-`a[2]`) are apart; an element with any other index (`a[i]`) may be any one.
-A write that a block's output (`fb(Q => GVL.x)`) makes counts. A write
-passed through `ADR`, a `VAR_IN_OUT`, a pointer or a reference is not seen,
-nor a property's code. A program that two tasks run is reported once, by
-CTS0104, not here for each variable it writes.
+another that writes `stCmd.xStop` share nothing, while two `BIT` fields, two
+bits of one word or two members of one union are one write. Elements with
+different numbers (`a[1]`, `a[2]`, `a[1, 2]`, `a[-1]`) are apart; an element
+with any other index (`a[i]`, `a[i, 2]`) may be any one. A write that a
+block's output (`fb(Q => GVL.x)`) makes counts. A variable handed to a
+`VAR_IN_OUT` is written by the caller where the callee, or a callee it hands
+the parameter on to, assigns the parameter or a part of it (`F(io :=
+GVL.aCmd[2])` with `io.nSpeed := 5` writes `GVL.aCmd[2].nSpeed`); one the
+callee never names is not touched. Writes that all store one literal
+(`FALSE` in each task, `0` in each) leave the same value whichever comes
+last and are not reported; a literal stored by a callee through a
+`VAR_IN_OUT`, a constant's name or an expression counts as any value. A
+write passed through `ADR`, a pointer or a reference is not seen, nor a
+property's code. A program that two tasks run is reported once, by CTS0104,
+not here for each variable it writes.
 
 ## Why it is dangerous
 

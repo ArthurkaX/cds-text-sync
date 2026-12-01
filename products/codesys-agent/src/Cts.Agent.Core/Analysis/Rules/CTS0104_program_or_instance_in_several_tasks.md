@@ -6,13 +6,15 @@ related: [CTS0102, CTS0029]
 ## What it is
 
 A `PROGRAM` that two or more tasks of one application run, from the task
-configuration or through calls, or a function block instance declared in a
-GVL that the code of two or more tasks calls (the instance or one of its
-methods).
+configuration or through calls, or a function block instance that the code
+of two or more tasks calls (the instance or one of its methods): one declared
+in a GVL, or one a program declares, which its own code calls by name
+(`fbAxis()`) and other code through the program (`Fast.fbAxis()`,
+`Fast.fbAxis.Stop()`). Reading an output of the instance is no call.
 
 ## Why it is dangerous
 
-A program and a GVL instance exist once. Both tasks run the same code on the
+A program and its instances, and a GVL's instance, exist once. Both tasks run the same code on the
 same variables: a timer, an edge detector or a state machine advances in two
 rhythms at once, and a task that interrupts the other in the middle of the code
 changes the state under it. Edges get lost, timers run at the wrong speed, and
@@ -47,6 +49,24 @@ PROGRAM Slow
 // cts:task TaskSlow: Slow
 IMPLEMENTATION
 fbAxis();
+```
+
+```st bad 1
+FUNCTION_BLOCK FB_Axis
+VAR
+    nStep : INT;
+END_VAR
+PROGRAM Fast
+// cts:task TaskFast: Fast
+VAR
+    fbAxis : FB_Axis; // cts:here
+END_VAR
+IMPLEMENTATION
+fbAxis();
+PROGRAM Slow
+// cts:task TaskSlow: Slow
+IMPLEMENTATION
+Fast.fbAxis();
 ```
 
 ```st good

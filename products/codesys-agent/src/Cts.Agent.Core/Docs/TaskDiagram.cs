@@ -143,7 +143,11 @@ namespace Cts.Docs
         }
 
         // The task model of one version, which Render and Entries draw from.
-        internal static TaskAccess Access(Snapshot snapshot) => new TaskAccess(snapshot, new ExecutionGraph(snapshot), new GlobalAccessIndex(snapshot));
+        internal static TaskAccess Access(Snapshot snapshot)
+        {
+            var graph = new ExecutionGraph(snapshot);
+            return new TaskAccess(snapshot, graph, new GlobalAccessIndex(snapshot, graph));
+        }
 
         // What there is to draw on its own: each task that shares something
         // and each GVL two tasks share, with the hazards each is in.

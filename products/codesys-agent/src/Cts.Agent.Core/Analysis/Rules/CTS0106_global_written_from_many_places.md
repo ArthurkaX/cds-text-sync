@@ -12,7 +12,9 @@ different fields of a structure, different bits or elements with different
 numbers count apart: the message names the part the most POUs write
 (`GVL.stCmd.xStart`, `GVL.aAxis[].nSpeed` for an element by a variable index),
 and a POU that assigns the whole variable writes each of its fields, while one
-that assigns a field does not write the whole. The message lists the writers.
+that assigns a field does not write the whole. A POU that hands the variable
+to a `VAR_IN_OUT` writes the parts the callee assigns through it. The message
+lists the writers.
 
 Whether the writers run in one task or several does not matter here: CTS0102
 reports a variable two tasks write.

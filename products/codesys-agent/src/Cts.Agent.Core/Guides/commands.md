@@ -572,11 +572,12 @@ The Concurrency rules read the task configuration's XML: what each task runs
 is its programs and everything their code calls, and tasks of different
 applications never share. CTS0102 names a global variable the code of two or
 more tasks assigns, CTS0103 a structure, array or string one task writes and
-another reads, CTS0104 a program or a GVL's function block instance two or
-more tasks run. Each finding sits on the variable's declaration (the program's
+another reads, CTS0104 a program, or a function block instance of a GVL or a
+program, two or more tasks run. Each finding sits on the variable's declaration (the program's
 header) and names, per task, the code that reaches it. Function blocks count by
-type, whichever instance; a write through a pointer, a reference or a
-VAR_IN_OUT is not seen.
+type, whichever instance; a variable handed to a VAR_IN_OUT counts as what
+the callee does with the parameter, a write through a pointer or a reference
+is not seen.
 
 ## Project Documentation
 

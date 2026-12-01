@@ -14,7 +14,7 @@ namespace Cts.Analysis.Rules
         internal override IEnumerable<Finding> Check(Unit unit, RuleContext context)
         {
             var reported = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
-            foreach (var access in context.Globals.AccessesFor(unit).Where(access => access.Write))
+            foreach (var access in context.Globals.AccessesFor(unit).Where(access => access.Write && access.Through == null))
             {
                 if (!reported.Add(access.Target)) continue;
                 yield return Finding.In(unit,

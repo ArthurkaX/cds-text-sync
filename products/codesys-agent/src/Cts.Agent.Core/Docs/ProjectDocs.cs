@@ -263,13 +263,13 @@ namespace Cts.Docs
                 var caller = Symbol(outside.Key);
                 if (caller != null) caller.Calls.UnionWith(outside.Value.Select(library));
             }
-            var globals = new GlobalAccessIndex(snapshot);
+            var globals = new GlobalAccessIndex(snapshot, graph);
             foreach (var reached in new TaskAccess(snapshot, graph, globals).Reached()) Symbol(reached.Key)?.Tasks.Add(reached.Value);
             foreach (var unit in snapshot.Units)
             {
                 var symbol = Symbol(unit.QualifiedName);
                 if (symbol == null) continue;
-                foreach (var access in globals.AccessesFor(unit))
+                foreach (var access in globals.AccessesFor(unit).Where(access => !access.Handed))
                 {
                     (access.Write ? symbol.Writes : symbol.Reads).Add(access.Global.QualifiedName + "." + access.Member.Name);
                     var list = Symbol(access.Global.QualifiedName);

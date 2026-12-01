@@ -176,7 +176,8 @@ namespace Cts.Agent.Tests
                 ["Use/F_Origin.st"] = "FUNCTION F_Origin : ST_Point\n// --- implementation ---\n",
             };
             var snapshot = Snapshot.Build(".", files).Built();
-            var structure = new ProjectStructure(snapshot, new ExecutionGraph(snapshot), new GlobalAccessIndex(snapshot), new List<PlcTask>());
+            var graph = new ExecutionGraph(snapshot);
+            var structure = new ProjectStructure(snapshot, graph, new GlobalAccessIndex(snapshot, graph), new List<PlcTask>());
             var used = structure.References().Select(reference => reference.From.QualifiedName + " " + reference.Name).OrderBy(each => each, StringComparer.Ordinal).ToList();
             Assert.Equal(new[] { "FB_Use FB_Base", "FB_Use I_Run", "F_Origin ST_Point", "ST_Path ST_Point" }, used);
         }

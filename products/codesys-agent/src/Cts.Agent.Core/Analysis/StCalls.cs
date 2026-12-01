@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Cts.Analysis
@@ -49,10 +50,20 @@ namespace Cts.Analysis
         static readonly Regex Callee = new Regex(@"[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)?\s*\G", RegexOptions.RightToLeft);
 
         // The comma-separated arguments of an argument list, trimmed.
-        internal static List<string> Arguments(string text)
+        internal static List<string> Arguments(string text) => Spans(text).Select(span => text.Substring(span.Key, span.Value)).ToList();
+
+        // Where each comma-separated argument of an argument list starts,
+        // and its length, its blanks trimmed.
+        internal static List<KeyValuePair<int, int>> Spans(string text)
         {
-            var arguments = new List<string>();
-            var start = 0;
+            var spans = new List<KeyValuePair<int, int>>();
+            void Add(int start, int end)
+            {
+                while (start < end && char.IsWhiteSpace(text[start])) start++;
+                while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
+                spans.Add(new KeyValuePair<int, int>(start, end - start));
+            }
+            var from = 0;
             var depth = 0;
             for (var index = 0; index < text.Length; index++)
             {
@@ -62,12 +73,12 @@ namespace Cts.Analysis
                 else if (character == ')') depth--;
                 else if (character == ',' && depth == 0)
                 {
-                    arguments.Add(text.Substring(start, index - start).Trim());
-                    start = index + 1;
+                    Add(from, index);
+                    from = index + 1;
                 }
             }
-            arguments.Add(text.Substring(start).Trim());
-            return arguments;
+            Add(from, text.Length);
+            return spans;
         }
 
         // The closing quote of the literal opening at start ('$' escapes, doubled quotes).
