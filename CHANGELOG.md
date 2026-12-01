@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+### Version 4.2.0 (2026-12-01)
+
+_What changes against 4.1.4. Run the installer line again. `cts analyze` reports six new rules; a CI step that fails on `suspicious` may stop on them the first time: look at what they name, or keep the old state with `cts analyze baseline create`._
+
+**Tasks: what two tasks share**
+
+- New Concurrency rules read the task configuration and what each task reaches through its calls. CTS0102: a global two tasks write. CTS0103: a structure, array or string one task changes part by part (or whole) while another reads several of its parts. CTS0104 (danger): a program two tasks run, or a GVL's FB instance two tasks call. Each finding names, per task, the code that makes the access.
+- The rules look at the part of a variable each access reaches: tasks that write different fields of one structure share nothing, two `BIT` fields or two bits of one word are one write, elements `a[1]` and `a[2]` are apart, and a read of one `INT` sees it whole. A write counts through an array index (`GVL.aAxis[i].nSpeed := ...`) and a block's output (`fb(Q => GVL.xDone)`); a named argument (`fb(xEnable := TRUE)`), a field of a local and a variable of the method's own block are no global. An FB without variables keeps nothing between calls and is not reported by CTS0104.
+- `cts diagram tasks` draws each task and each GVL that one task writes and another reads or writes: how many variables each task writes and reads, and each program two tasks run. `cts diagram tasks GVL` shows one GVL variable by variable, `cts diagram tasks TASK` what one task shares and with whom, and only the hazards it is in. A task interval written as a literal (`T#200MS`) reads `200 ms`.
+- `cts diagram tasks --since REF` draws what a change fixed or added in one picture: what went away dotted and grey, what is new thick, `2 hazards → 0` on the counts.
+- `cts diagram tasks --moves` lists which block, method, function or program to run in which other task to take hazards away, with how many each fixes and adds and both tasks' interval and priority. `--move CODE=TASK` draws the project as it would be, before anything changes.
+- `cts guide tasks`: the recipe from the hazards to a checked change.
+
+**Structure: code and folders that are hard to follow**
+
+- CTS0105 (style): a POU, method or action whose branches and loops, weighted by how deep they nest, pass a limit (100 by default).
+- CTS0106 (style): a global, or a field of one, that four or more POUs assign; the finding names the part and the writers.
+- CTS0107 (style): two folders of one application that use each other where one side does so in only a few places; the finding names what to move to break the loop. Calls, globals, variable and field types, return types, `EXTENDS` and every `IMPLEMENTS` count as use.
+- `cts diagram modules [FOLDER] [--since REF]` draws which folders use which, the loops between them in red, and with `--since` the loops a change undid. With a folder, the folders that use its objects stand on the left and those it uses on the right.
+- `cts guide structure`: how to read the picture and untangle folders.
+
+**cts diagram view**
+
+- The page has a Tasks tab (the tasks picture, each task and GVL, and the moves of `--moves` with each one drawn before and after) and a Folders tab (the folders picture and each folder's own). A click anywhere on a task, GVL or folder opens it; a click on a function in a folder opens its calls.
+
+**Compare and import**
+
+- An object without any text that one side lost (an interface property's `GET` / `END_GET`, an empty accessor or action) now counts as deleted. Before, deleting such a Get in the IDE left `cts import --force` at `text=0` and the IDE without it, and taking `GET` / `END_GET` out of a file to make a property read-only left the IDE's accessor in place (#78).
+
+**Messages**
+
+- A failed `cts analyze` says when the policy file, not the analysis, failed.
+- A git command that fails without printing anything is named with its exit code.
+
 ### Version 4.1.4 (2026-11-29)
 
 _What changes against 4.1.3. Run the installer line again. A repo with interface properties then shows them once as changed in the IDE, because the export now writes their `GET` and `SET`: run `cts sync` once to write them into the files._
