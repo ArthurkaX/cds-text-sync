@@ -242,17 +242,20 @@ namespace Cts.Analysis
         // The globals each unit reaches, worked out once for the project and
         // every move tried on it: only which tasks run a unit changes.
         readonly Dictionary<Unit, List<GlobalAccess>> _accesses;
+        // Reads that only show a value, as _accesses shared by every move.
+        readonly DisplayReads _displays;
         List<SharedGlobal> _shared;
         List<TaskHazard> _hazards;
 
-        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals) : this(snapshot, graph, globals, new Dictionary<Unit, List<GlobalAccess>>(), Read(snapshot.Root)) { }
+        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals) : this(snapshot, graph, globals, new Dictionary<Unit, List<GlobalAccess>>(), null, Read(snapshot.Root)) { }
 
-        TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals, Dictionary<Unit, List<GlobalAccess>> accesses, List<PlcTask> tasks)
+        TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals, Dictionary<Unit, List<GlobalAccess>> accesses, DisplayReads displays, List<PlcTask> tasks)
         {
             _snapshot = snapshot;
             _graph = graph;
             _globals = globals;
             _accesses = accesses;
+            _displays = displays ?? new DisplayReads(snapshot, graph, Accesses, (member, field) => Reach(member.Type, field ?? "").Item1);
             Tasks = tasks;
             foreach (var task in Tasks)
             {
@@ -298,7 +301,7 @@ namespace Cts.Analysis
                 to.Away.Remove(key);
                 to.Moved.Add(key);
             }
-            return new TaskAccess(_snapshot, _graph, _globals, _accesses, tasks);
+            return new TaskAccess(_snapshot, _graph, _globals, _accesses, _displays, tasks);
         }
 
         // Each move of code that makes a hazard, from one task of the hazard to
@@ -441,7 +444,7 @@ namespace Cts.Analysis
                         {
                             var found = new HashSet<GlobalAccess>();
                             foreach (var writer in shared.ByTask[a].Where(access => access.Write).GroupBy(access => access.Unit))
-                                foreach (var reader in shared.ByTask[b].Where(access => !access.Write).GroupBy(access => access.Unit))
+                                foreach (var reader in shared.ByTask[b].Where(access => !access.Write && !_displays.Shown(access)).GroupBy(access => access.Unit))
                                 {
                                     var met = writer.SelectMany(write => reader.Where(read => Meet(write, read)).Select(read => Tuple.Create(write, read))).ToList();
                                     int Parts(IEnumerable<GlobalAccess> accesses) => accesses.Select(access => parts[access].Item1).Distinct(StringComparer.OrdinalIgnoreCase).Count();
@@ -456,8 +459,18 @@ namespace Cts.Analysis
                                     // different code, or one INT, are seen
                                     // whole.
                                     var several = Parts(met.Select(pair => pair.Item1)) > 1 && Parts(met.Select(pair => pair.Item2)) > 1;
+                                    // A value read through a member of a
+                                    // union mixes the narrower pieces
+                                    // another member writes one by one (two
+                                    // bytes of a REAL), or an array or
+                                    // structure copied whole.
+                                    bool Mixed(GlobalAccess read)
+                                    {
+                                        var pieces = met.Where(pair => pair.Item2 == read && Under(parts[pair.Item1], parts[read])).Select(pair => pair.Item1).ToList();
+                                        return pieces.Any(Whole) || pieces.Select(write => parts[write].Item1 + "\n" + parts[write].Item3).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+                                    }
                                     foreach (var pair in met.Where(pair => several || Whole(pair.Item1) && Whole(pair.Item2)
-                                        || Takes(pair.Item1, each => each.Item2) || Takes(pair.Item2, each => each.Item1)))
+                                        || Takes(pair.Item1, each => each.Item2) || Takes(pair.Item2, each => each.Item1) || Under(parts[pair.Item1], parts[pair.Item2]) && Mixed(pair.Item2)))
                                     {
                                         found.Add(pair.Item1);
                                         found.Add(pair.Item2);
@@ -566,13 +579,15 @@ namespace Cts.Analysis
         }
 
         // The part of a variable of the type a field path reaches, as a path
-        // one write takes whole, and the type of what the path names (null
-        // when unknown): a member of a union is the union, a BIT field or a
-        // bit of a word is a write of its structure or word, of type BOOL.
-        internal Tuple<string, string> Reach(string type, string field)
+        // one write takes whole, the type of what the path names (null when
+        // unknown), and the piece of a union the path reaches below the
+        // union (null outside one): a member of a union is the union, a BIT
+        // field or a bit of a word is a write of its structure or word, of
+        // type BOOL.
+        internal Tuple<string, string, string> Reach(string type, string field)
         {
             var path = "";
-            var union = false;
+            string piece = null;
             foreach (Match step in Step.Matches(field))
             {
                 var resolved = Resolved(type);
@@ -580,23 +595,43 @@ namespace Cts.Analysis
                 if (step.Value[0] == '[')
                 {
                     type = shape?.Kind == "array" ? shape.Element : null;
-                    if (!union) path += step.Value;
+                    if (piece == null) path += step.Value;
+                    else piece += step.Value;
                     continue;
                 }
                 var name = step.Value.Substring(1);
                 if (char.IsDigit(name[0])) { type = "BOOL"; break; }
                 var named = shape?.Kind == "ref" ? _snapshot.ByName(Snapshot.LastSegment(shape.Name)).FirstOrDefault(unit => unit.Kind == Kinds.Struct || unit.Kind == Kinds.Union) : null;
                 // The members of a union are one memory, written as one.
-                union |= named?.Kind == Kinds.Union;
+                if (named?.Kind == Kinds.Union && piece == null) piece = "";
                 var member = named?.Dut?.Fields.FirstOrDefault(each => each.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (member != null && member.Type.Trim().Equals("BIT", StringComparison.OrdinalIgnoreCase)) { type = "BOOL"; break; }
                 type = member?.Type;
-                if (!union) path += step.Value;
+                if (piece == null) path += step.Value;
+                else piece += step.Value;
             }
-            return Tuple.Create(path, type);
+            return Tuple.Create(path, type, piece);
         }
 
         static readonly Regex Step = new Regex(@"\[[^\]]*\]|\.\w+");
+
+        // Whether a write lays a piece of a union under part of a wider
+        // read: below the union, in another member or over the read in its
+        // own, holding not all the read takes, and narrower than the read
+        // or an array or structure written whole. A bit set in a word is no
+        // piece, and a single byte is read whole.
+        bool Under(Tuple<string, string, string> write, Tuple<string, string, string> read)
+        {
+            if (write.Item3 == null || write.Item2 == null || Flag(write.Item2) || read.Item2 != null && Flag(read.Item2)) return false;
+            if (read.Item3 != null && Step.Match(write.Item3).Value.Equals(Step.Match(read.Item3).Value, StringComparison.OrdinalIgnoreCase)
+                && (!GlobalAccessIndex.Overlap(write.Item3, read.Item3) || GlobalAccessIndex.Holds(write.Item3, read.Item3))) return false;
+            var wide = read.Item2 == null ? null : IecTypes.Bytes(Resolved(read.Item2) ?? "");
+            if (wide == 1) return false;
+            var narrow = IecTypes.Bytes(Resolved(write.Item2) ?? "");
+            return Structured(write.Item2) != null || narrow != null && (wide == null || narrow < wide);
+        }
+
+        static bool Flag(string type) => type.Trim().Equals("BOOL", StringComparison.OrdinalIgnoreCase);
 
         // The type an alias stands for, or the type itself.
         string Resolved(string type)
@@ -640,6 +675,10 @@ namespace Cts.Analysis
             return at < text.Length && text[at] == '(';
         }
 
+        // The globals and program instances the unit's code reaches.
+        List<GlobalAccess> Accesses(Unit unit) =>
+            _accesses.TryGetValue(unit, out var known) ? known : _accesses[unit] = _globals.AccessesFor(unit).Concat(Instances(unit)).ToList();
+
         List<SharedGlobal> Share()
         {
             var shared = new List<SharedGlobal>();
@@ -648,9 +687,8 @@ namespace Cts.Analysis
             {
                 var running = Running(unit);
                 if (running.Count == 0) continue;
-                if (!_accesses.TryGetValue(unit, out var accesses)) _accesses[unit] = accesses = _globals.AccessesFor(unit).Concat(Instances(unit)).ToList();
                 // A variable handed on untouched is shared with no one.
-                foreach (var access in accesses.Where(access => !access.Handed))
+                foreach (var access in Accesses(unit).Where(access => !access.Handed))
                 {
                     var key = access.Global.Id + "\n" + access.Member.Name;
                     if (!byKey.TryGetValue(key, out var global))

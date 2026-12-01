@@ -157,6 +157,11 @@ namespace Cts.Analysis
             return true;
         }
 
+        // Each path from a variable of the code's own in its text: the part
+        // below the name, where the path starts and where its selectors end.
+        internal static IEnumerable<Tuple<string, int, int>> Named(string text, string name) =>
+            Paths(text).Where(path => path.Parts[0].Equals(name, StringComparison.OrdinalIgnoreCase)).Select(path => Tuple.Create(Below(text, path, 1), path.Start, path.Selectors));
+
         static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
 
         // Every global variable a bare name reaches, a name two GVLs declare

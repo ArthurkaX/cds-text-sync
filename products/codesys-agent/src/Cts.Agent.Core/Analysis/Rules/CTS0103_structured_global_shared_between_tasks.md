@@ -18,10 +18,25 @@ application reads, where the read can take in part old and part new values:
 A read of one `INT` field, or a write of one, sees the field whole, and so do
 flags set by different code: each is a value of its own. A variable whose
 type is a number or a word is never reported, its bits included; two members
-of one union are one part. Several tasks that write different parts of the
+of one union are one part. A member of a union read as a value wider than
+the pieces another member is written in (a `REAL` over bytes written one by
+one, or over a byte array copied whole) is reported; bits set in a word laid
+over a union are not. Several tasks that write different parts of the
 variable are listed together as writers; tasks that write the same part are
 CTS0102's instead. A variable handed to a `VAR_IN_OUT` counts as what the
 callee does with the parameter: read, written, or not touched at all.
+
+A read that only feeds a display is not reported: the value of a plain
+assignment, through pure functions at most (operators, conversions, string
+functions, project functions that write no global and take no address),
+into a global or a part of one that no code reads but such copies and that
+is not placed at an address (`AT %Q`), or into a part of a function's
+`VAR_IN_OUT` the function reads only so and that every caller binds to such
+a global. A screen or a SCADA shows a torn copy for one cycle and the next
+copy replaces it. A value read in a condition, handed to a call, taken by
+address (`ADR`, `MEMCPY`), or copied into a variable of the program still
+counts. A reader outside the code, such as a recipe manager or a file the
+runtime writes from the variable, is not seen.
 
 ## Why it is dangerous
 
