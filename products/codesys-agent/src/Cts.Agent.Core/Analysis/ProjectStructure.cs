@@ -190,10 +190,16 @@ namespace Cts.Analysis
     }
 
     // How hard a unit's code is to follow: each IF, CASE and loop counts as
-    // deep as it is nested, each ELSIF and ELSE once more; a flat CASE of a
-    // hundred labels counts one.
+    // deep as it is nested, each ELSIF and ELSE, of an IF or a CASE, once
+    // more. A CASE's labels are rows of one table and add nothing, so a flat
+    // CASE of a hundred labels counts one; what an arm holds is nested one
+    // deeper than the CASE, as in an IF's branch.
     internal sealed class Complexity
     {
+        // The unit's own closing line (END_FUNCTION_BLOCK, END_METHOD) is no
+        // code to follow; END_IF and the other block ends are.
+        static readonly Regex Closing = new Regex(@"^\s*END_(?:" + string.Join("|", Cts.Sync.StPragma.EndKeywords) + @")\b", RegexOptions.IgnoreCase);
+
         internal int Score, Depth, Lines;
 
         internal static Complexity Of(Unit unit)
@@ -201,9 +207,9 @@ namespace Cts.Analysis
             var blocks = unit.Tree.Descendants().ToList();
             return new Complexity
             {
-                Score = blocks.Sum(block => block.Depth + (block.Kind == "IF" ? block.Branches.Count - 1 : 0)),
+                Score = blocks.Sum(block => block.Depth + (block.Kind == "IF" ? block.Branches.Count - 1 : block.Branches.Count(branch => branch.Label == "ELSE"))),
                 Depth = blocks.Count == 0 ? 0 : blocks.Max(block => block.Depth),
-                Lines = unit.Body.Text.Split('\n').Count(line => line.Trim().Length > 0),
+                Lines = unit.Body.Text.Split('\n').Count(line => line.Trim().Length > 0 && !Closing.IsMatch(line)),
             };
         }
     }

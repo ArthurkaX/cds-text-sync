@@ -12,13 +12,13 @@ cts diagram modules                                        (the picture: folders
 cts diagram modules Common                                 (one folder, object by object)
 ```
 
-- CTS0105: code whose branches and loops, weighted by how deep they nest, score more than 100. The message gives the score, the lines and the depth.
+- CTS0105: code whose branches and loops, weighted by how deep they nest, score more than 100, in a body that nests at least 4 deep. A `CASE` counts once however many labels it has; what its arms hold counts one level deeper. The message gives the score, the lines of code and the depth.
 - CTS0106: a global that four or more POUs assign. The message names them.
 - CTS0107: two folders that use each other, one side only a few times. The finding is on each of those few references.
 - A folder is the one right below its application, with all its subfolders. An object in the application itself belongs to no folder and ties no loop.
 - A line counts calls, globals and types once per object that uses them: `calls 2, globals 5, types 1`. A loop is red. In the picture of one folder, only the few references that close a loop are red: those are the ones to cut.
 
-The limits are options of the rules (`limit`, `writers`, `few`, `many`), set in `cds-text-sync.json` like any rule's: `cts guide commands` has the section on analyze.
+The limits are options of the rules (`limit`, `depth`, `writers`, `few`, `many`), set in `cds-text-sync.json` like any rule's: `cts guide commands` has the section on analyze.
 
 ## 2. Pick what to change first
 

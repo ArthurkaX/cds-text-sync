@@ -10,6 +10,7 @@ namespace Cts.Analysis.Rules
         {
             Requires = new[] { Needs.BlockStructure };
             Options["limit"] = 100;
+            Options["depth"] = 4;
         }
 
         internal override IEnumerable<Finding> Check(Unit unit, RuleContext context)
@@ -17,11 +18,14 @@ namespace Cts.Analysis.Rules
             if (unit.Body.IsEmpty) yield break;
             var limit = context.Option<int>("limit");
             var complexity = Complexity.Of(unit);
-            if (complexity.Score <= limit) yield break;
+            // Code that never nests deeper than a few levels asks the reader
+            // to hold few conditions however long it is: its score grows with
+            // copies and steps, which splitting into steps does not cure.
+            if (complexity.Score <= limit || complexity.Depth < context.Option<int>("depth")) yield break;
             var name = unit.Header.Groups["name"];
             var offset = name.Success ? unit.DeclarationSection.At(name.Index) : unit.Body.At(0);
             yield return Finding.In(unit, "'" + unit.Display() + "' scores " + complexity.Score + " (limit " + limit + ") for its branches and loops weighted by nesting: "
-                + complexity.Lines + " lines, nested " + complexity.Depth + " deep; split it into methods or actions that each do one step",
+                + complexity.Lines + " lines of code, nested " + complexity.Depth + " deep; split it into methods or actions that each do one step",
                 offset, name.Success ? offset + name.Length : (int?)null, unit.Display(), "complexity");
         }
     }
