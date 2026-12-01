@@ -162,19 +162,30 @@ namespace Cts.Docs
             return entries;
         }
 
-        // The moves of one program to another task that leave fewer hazards,
-        // the best first: what each fixes and adds, in the words of the rules.
-        internal static List<object> Moves(TaskAccess access) => access.Moves().Select(Entry).ToList();
+        // The moves of a program or block to another task that leave fewer
+        // hazards, the best first: what each fixes and adds, in the words of
+        // the rules, and what it does to the code's rhythm.
+        internal static List<object> Moves(TaskAccess access) => access.Moves().Select(move => (object)Entry(move)).ToList();
 
-        // One move: the task it goes to, those it leaves, what it fixes and adds.
-        internal static object Entry(TaskMove move) => new Dictionary<string, object>
+        // One move: the tasks it leaves and the one it goes to, how often and
+        // how urgently the code runs there, with a warning when that may not
+        // suit it, and, once weighed, what it fixes and adds.
+        internal static Dictionary<string, object> Entry(TaskMove move)
         {
-            ["move"] = move.ToString(),
-            ["from"] = TaskAccess.List(move.From.Select(task => task.Describe())),
-            ["to"] = move.To.Describe(),
-            ["fixed"] = move.Fixed.Select(Describe).ToList(),
-            ["new"] = move.Added.Select(Describe).ToList(),
-        };
+            var entry = new Dictionary<string, object>
+            {
+                ["move"] = move.ToString(),
+                ["from"] = TaskAccess.List(move.From.Select(task => task.Name)),
+                ["to"] = move.To.Name,
+                ["rhythm"] = move.Rhythm(),
+            };
+            var warning = move.Warning();
+            if (warning != null) entry["warning"] = warning;
+            if (move.Fixed == null) return entry;
+            entry["fixed"] = move.Fixed.Select(Describe).ToList();
+            entry["new"] = move.Added.Select(Describe).ToList();
+            return entry;
+        }
 
         // The GVL *name* names: its name, or its path in the project.
         static Unit Gvl(TaskAccess access, string name) => string.IsNullOrEmpty(name) ? null

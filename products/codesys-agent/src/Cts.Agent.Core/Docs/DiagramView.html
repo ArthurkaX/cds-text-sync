@@ -7,10 +7,10 @@
 <!-- cts diagram view writes this page: mermaid and the project's drawings go in below, the page needs nothing else. -->
 <style>
   :root { --bg:#ffffff; --side:#f6f8fa; --raised:#ffffff; --ink:#1f2328; --muted:#6e7781; --line:#d0d7de; --hover:#eaeef2;
-    --sel:#0969da; --selbg:#ddf4ff; --dot:#d8dee4; --veil:#ffffffd0; color-scheme: light; }
+    --sel:#0969da; --selbg:#ddf4ff; --dot:#d8dee4; --veil:#ffffffd0; --warn:#bc4c00; color-scheme: light; }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#0d1117; --side:#161b22; --raised:#21262d; --ink:#e6edf3; --muted:#8d96a0; --line:#30363d; --hover:#262c36;
-      --sel:#2f81f7; --selbg:#1f3a5f; --dot:#2a313b; --veil:#0d1117d0; color-scheme: dark; }
+      --sel:#2f81f7; --selbg:#1f3a5f; --dot:#2a313b; --veil:#0d1117d0; --warn:#f0883e; color-scheme: dark; }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px system-ui, "Segoe UI", sans-serif; }
@@ -34,6 +34,7 @@
   #list div span:last-child { color: var(--muted); font-size: 11px; }
   #list div:hover { background: var(--hover); }
   #list div.on { background: var(--selbg); }
+  #list div.warn span:last-child, #note.warn { color: var(--warn); }
   #list .more { color: var(--muted); font-size: 11px; cursor: default; }
   #list .more:hover { background: none; }
   #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -157,7 +158,8 @@ function items() {
   if (state.mode === "fsm") return data.fsm.map(f => ({ name: f.name, kind: "", note: "" }));
   if (state.mode === "tasks") return [{ name: "", kind: "", note: "", label: "All tasks" }]
     .concat(data.tasks.map(t => ({ name: t.name, kind: t.kind, note: t.hazards ? t.hazards + (t.hazards === 1 ? " hazard" : " hazards") : "" })))
-    .concat(data.moves.map(m => ({ name: m.move, kind: "MOVE", note: "fixes " + m.fixed.length + " · adds " + m.new.length })));
+    .concat(data.moves.map(m => ({ name: m.move, kind: "MOVE", note: "fixes " + m.fixed.length + " · adds " + m.new.length + (m.warning ? " · warn" : ""),
+      warn: !!m.warning, tip: m.move + "\n" + m.rhythm + (m.warning ? "\nwarning: " + m.warning : "") })));
   if (state.mode === "folders") return [{ name: "", kind: "", note: "", label: "All folders" }]
     .concat(data.folders.map(f => ({ name: f.name, kind: "", note: f.objects + (f.objects === 1 ? " object" : " objects") + (f.loops ? " · " + f.loops + (f.loops === 1 ? " loop" : " loops") : "") })));
   if (state.mode === "classes") return [{ name: "", kind: "", note: "", label: "Inheritance (whole project)" }]
@@ -173,7 +175,7 @@ function list() {
   const f = $("filter").value.trim().toLowerCase();
   const rows = items().filter(i => (!i.kind || !hidden.has(i.kind)) && (!f || (i.label || i.name).toLowerCase().includes(f)));
   const shown = rows.slice(0, 1500);
-  $("list").innerHTML = shown.map(i => `<div data-n="${esc(i.name)}" title="${esc(i.label || i.name)}" class="${i.name === state.name ? "on" : ""}"><span>${esc(i.label || i.name)}</span><span>${i.kind ? SHORT[i.kind] || "" : ""}${i.note ? " · " + i.note : ""}</span></div>`).join("")
+  $("list").innerHTML = shown.map(i => `<div data-n="${esc(i.name)}" title="${esc(i.tip || i.label || i.name)}" class="${i.name === state.name ? "on" : ""}${i.warn ? " warn" : ""}"><span>${esc(i.label || i.name)}</span><span>${i.kind ? SHORT[i.kind] || "" : ""}${i.note ? " · " + i.note : ""}</span></div>`).join("")
     + (rows.length > shown.length ? `<div class="more">${rows.length - shown.length} more: filter to see them</div>` : "")
     + (!rows.length ? `<div class="more">${state.mode === "fsm" ? "No CASE state machine in the project's text" : "Nothing matches"}</div>` : "");
   $("list").querySelectorAll("div[data-n]").forEach(d => d.onclick = () => go({ name: d.dataset.n }));
@@ -200,6 +202,7 @@ async function render() {
   canvas.querySelector("svg")?.remove();
   hint = "";
   $("note").textContent = "";
+  $("note").classList.remove("warn");
   let svgText = null;
   if (state.mode === "fsm") {
     const f = data.fsm.find(f => f.name === state.name);
@@ -236,7 +239,8 @@ async function render() {
   $("dir").textContent = dirShown === "TD" ? "↓ top-down" : "→ left-right";
   const nodes = nodeCount(svg);
   const m = move();
-  $("note").textContent = hint = (m ? "from " + m.from + " to " + m.to + " · fixes " + m.fixed.length + ", adds " + m.new.length + " · grey is gone, thick is new · " : "")
+  $("note").classList.toggle("warn", !!(m && m.warning));
+  $("note").textContent = hint = moveNote()
     + nodes + (nodes === 1 ? " node" : " nodes") + " · click one to go to it · drag to move · wheel to zoom · 0 fits it all";
   if ($("canvas").clientWidth / vb.w < 0.6) focusRoot(svg);
 }
@@ -290,6 +294,12 @@ function otherView() {
 
 // The move the Tasks tab shows, drawn before and after it.
 function move() { return state.mode === "tasks" && data.moves.find(m => m.move === state.name) || null; }
+// What the move does, for the note under its drawing: its rhythm and warning first.
+function moveNote() {
+  const m = move();
+  return m ? "from " + m.from + " to " + m.to + (m.rhythm ? ": " + m.rhythm : "") + (m.warning ? " · warning: " + m.warning : "")
+    + " · fixes " + m.fixed.length + ", adds " + m.new.length + " · grey is gone, thick is new · " : "";
+}
 function nodeCount(svg) { return svg.querySelectorAll(".node, g[id^='classId-']").length; }
 
 // The line of text under the pointer: one name of a list node.
@@ -316,9 +326,10 @@ function nodeName(g, e) {
     if (!label) return null;
     const raw = label[1].replace(/#quot;/g, '"');
     if (raw.includes("<br>")) {
-      // A task, GVL or folder node names itself on its first line, whichever line was hit.
+      // A task, GVL or folder node names itself on its first line, whichever line was hit;
+      // only the Calls tab draws list nodes, so a folder named "2 motors" is no list's head.
       const first = raw.split("<br>")[0];
-      if ((state.mode === "tasks" || state.mode === "folders") && listed(first)) return first.startsWith("task ") ? first.slice(5) : listed(first);
+      if ((state.mode === "tasks" || state.mode === "folders") && first) return first.startsWith("task ") ? first.slice(5) : first;
       return listed(lineAt(e));
     }
     if (raw.startsWith("task ")) return raw.slice(5);
@@ -362,7 +373,7 @@ function focusRoot(svg) {
   else if (dirShown === "LR") { vb.x = x0 - 40; vb.y = y0 + h / 2 - vb.h / 2; }
   else { vb.x = x0 + w / 2 - vb.w / 2; vb.y = y0 - 40; }
   apply();
-  $("note").textContent = "opened at 100% on " + (state.name || (state.mode === "folders" ? "the first folder" : "the first task")) + " · 0 fits it all · drag to move · wheel to zoom";
+  $("note").textContent = moveNote() + "opened at 100% on " + (state.name || (state.mode === "folders" ? "the first folder" : "the first task")) + " · 0 fits it all · drag to move · wheel to zoom";
 }
 
 function fitAspect() {

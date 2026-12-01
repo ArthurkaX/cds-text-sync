@@ -75,15 +75,18 @@ namespace Cts.Cli
                     + "what is gone dotted and grey, what is new thick, the counts as they were, and lists the hazards fixed and the new ones; "
                     + "the work tree and git's index stay as they are. --move CODE=TASK draws the project as it would be with CODE run by "
                     + "TASK alone among its application's tasks, against the project as it is (or as --since has it); --moves lists the moves "
-                    + "of code that makes a hazard (the block, method or function with the access, or its program) to another task of that "
-                    + "hazard which leave fewer hazards: those that add none first, then the most fixed, then the least code moved, each with "
-                    + "what it fixes and adds. CODE may be a block, a method (FB_Log.Save), a function or a program; it moves with all it calls, "
-                    + "for every instance. Only hazards are weighed: whether the code may run at the other task's interval and priority is yours to judge. "
-                    + "The task configuration is not changed. Needs no IDE.",
+                    + "of code that makes a hazard (the program or function block with the access, else the nearest that calls the function, "
+                    + "method or action with it, or the task's program) to another task of that hazard which leave fewer hazards: those that "
+                    + "add none first, then the most fixed, then the least change of rhythm, then the least code moved, each with what it "
+                    + "fixes and adds. CODE is a program (it goes into TASK's list) or a function block (a program of TASK calls its "
+                    + "instances); it moves with all it calls, for every instance. A function, method or action runs in the task of the code "
+                    + "that calls it, so it is never CODE. Each move says how often and how urgently the code runs before and after "
+                    + "(runs every 2 ms instead of 50 ms, priority 1 instead of 10) and warns when TASK runs it twice as often or more, half as "
+                    + "often or less, at another kind of pace, or more urgently. The task configuration is not changed. Needs no IDE.",
                 Options = new[]
                 {
                     CliOption.Text("--since", "since", "REF", "Draw this commit, branch or tag's version in the same picture"),
-                    CliOption.Many("--move", "move", "CODE=TASK", "Draw the project with this block, method, function or program run by TASK alone (repeatable)"),
+                    CliOption.Many("--move", "move", "CODE=TASK", "Draw the project with this program or function block run by TASK alone (repeatable)"),
                     CliOption.Switch("--moves", "moves", "List the moves of code to another task that leave fewer hazards, instead of drawing"),
                     Workspace,
                 },
@@ -191,10 +194,13 @@ namespace Cts.Cli
             return data;
         }
 
-        // The moves the answer is drawn with, as given.
+        // The moves the answer is drawn with, as given, and what each does
+        // to the code's rhythm.
         static IDictionary<string, object> Moved(IDictionary<string, object> data, List<TaskMove> moves)
         {
-            if (moves.Count > 0) data["move"] = string.Join(", ", moves);
+            if (moves.Count == 0) return data;
+            data["move"] = string.Join(", ", moves);
+            data["moved"] = moves.Select(move => (object)TaskDiagram.Entry(move)).ToList();
             return data;
         }
 
@@ -276,6 +282,8 @@ namespace Cts.Cli
             var answer = new Answer();
             foreach (var key in new[] { "classes", "relations", "left_out", "tasks", "folders", "objects", "calls", "cut", "shared", "links", "hazards", "loops", "since", "move", "hazards_before", "loops_before" })
                 if (data.ContainsKey(key)) answer.Add(key, data[key]);
+            if (data.TryGetValue("moved", out var moved))
+                foreach (IDictionary<string, object> move in (List<object>)moved) Rhythm(answer, "moved " + move["move"] + ": ", move);
             if (data.TryGetValue("moves", out var moves)) return Moves(answer, (List<object>)moves);
             var mermaid = Text(data, "mermaid");
             answer.Whole();
@@ -297,24 +305,33 @@ namespace Cts.Cli
             return answer;
         }
 
-        // "move PRG_Log=TaskFast: fixes 2, adds 0; from TaskSlow (cyclic 20 ms,
-        // priority 2) to TaskFast (cyclic 10 ms, priority 1)", what it fixes
-        // and adds under it, and how to draw it.
+        // "move PRG_Log=TaskFast: fixes 2, adds 0; from TaskSlow to TaskFast:
+        // runs every 10 ms instead of 20 ms, priority 1 instead of 2", its
+        // warning, what it fixes and adds under it, and how to draw it.
         static Answer Moves(Answer answer, List<object> moves)
         {
             answer.Add("moves", moves.Count);
             answer.Whole();
-            if (moves.Count == 0) return answer.Detail("no move of code to another task of its hazard leaves fewer hazards");
+            if (moves.Count == 0) return answer.Detail("no move of a program or function block to another task of its hazard leaves fewer hazards");
             foreach (IDictionary<string, object> move in moves.Take(MovesShown))
             {
                 var fixes = (List<string>)move["fixed"];
                 var adds = (List<string>)move["new"];
-                answer.Detail("move " + move["move"] + ": fixes " + fixes.Count + ", adds " + adds.Count + "; from " + move["from"] + " to " + move["to"]);
+                Rhythm(answer, "move " + move["move"] + ": fixes " + fixes.Count + ", adds " + adds.Count + "; ", move);
                 foreach (var hazard in fixes) answer.Detail("  fixed: " + hazard);
                 foreach (var hazard in adds) answer.Detail("  new: " + hazard);
             }
             if (moves.Count > MovesShown) answer.Detail("and " + (moves.Count - MovesShown) + " more");
             return answer.Detail("draw one before and after: cts diagram tasks --move " + ((IDictionary<string, object>)moves[0])["move"]);
+        }
+
+        // "from TaskSlow to TaskFast: runs every 10 ms instead of 20 ms, ...",
+        // after *head*, and the move's warning under it.
+        static void Rhythm(Answer answer, string head, IDictionary<string, object> move)
+        {
+            var rhythm = Text(move, "rhythm");
+            answer.Detail(head + "from " + move["from"] + " to " + move["to"] + (rhythm.Length > 0 ? ": " + rhythm : ""));
+            if (move.TryGetValue("warning", out var warning)) answer.Detail("  [WARN] " + warning);
         }
 
         const int MovesShown = 10;

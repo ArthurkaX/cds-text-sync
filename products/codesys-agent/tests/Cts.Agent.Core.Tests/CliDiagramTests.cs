@@ -161,7 +161,7 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
-        public void Moves_name_the_least_code_that_takes_a_hazard_away_and_a_move_is_drawn_before_and_after()
+        public void Moves_name_a_program_or_block_with_its_rhythm_and_a_move_is_drawn_before_and_after()
         {
             var root = Path.Combine(Path.GetTempPath(), "cts-moves-" + Path.GetRandomFileName());
             try
@@ -172,21 +172,24 @@ namespace Cts.Agent.Tests
                 void Write(string name, string text) => File.WriteAllText(Path.Combine(tasks, name), text);
                 Write("GVL.st", "VAR_GLOBAL\n    nCount : INT;\n    nShown : INT;\nEND_VAR\n");
                 Write("Fast.st", "PROGRAM Fast\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\n");
-                Write("Slow.st", "PROGRAM Slow\n// --- implementation ---\nGVL.nShown := 1;\nF_Reset();\n");
-                Write("F_Reset.st", "FUNCTION F_Reset : BOOL\n// --- implementation ---\nGVL.nCount := 0;\n");
+                Write("Slow.st", "PROGRAM Slow\nVAR\n    fbReset : FB_Reset;\nEND_VAR\n// --- implementation ---\nGVL.nShown := 1;\nfbReset();\nF_Show();\n");
+                Write("FB_Reset.st", "FUNCTION_BLOCK FB_Reset\n// --- implementation ---\nGVL.nCount := 0;\nEND_FUNCTION_BLOCK\n");
+                Write("F_Show.st", "FUNCTION F_Show : BOOL\n// --- implementation ---\nGVL.nShown := 2;\n");
                 var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
                 Assert.True(code == 0, output);
                 Assert.StartsWith("ok diagram-tasks hazards=1 moves=2", output);
-                Assert.Contains("move F_Reset=TaskFast: fixes 1, adds 0; from TaskSlow (cyclic 20 ms, priority 2) to TaskFast (cyclic 10 ms, priority 1)", output);
-                Assert.Contains("  fixed: CTS0102 'GVL.nCount' written by 'TaskFast' and 'TaskSlow'", output);
-                Assert.Contains("move Fast=TaskSlow: fixes 1, adds 0", output);
-                // Slow with F_Reset fixes as much with more code moved.
+                Assert.Contains("move FB_Reset=TaskFast: fixes 1, adds 0; from TaskSlow to TaskFast: runs every 10 ms instead of 20 ms, priority 1 instead of 2\n"
+                    + "  [WARN] runs 2 times as often: its run time weighs on TaskFast's 10 ms cycle; more urgent: it now holds up the tasks it waited for\n"
+                    + "  fixed: CTS0102 'GVL.nCount' written by 'TaskFast' and 'TaskSlow'", output.Replace("\r\n", "\n"));
+                Assert.Contains("move Fast=TaskSlow: fixes 1, adds 0; from TaskFast to TaskSlow: runs every 20 ms instead of 10 ms, priority 2 instead of 1\n  [WARN] runs 2 times less often: it reacts that much later", output.Replace("\r\n", "\n"));
+                // Slow with FB_Reset fixes as much with more code moved.
                 Assert.DoesNotContain("move Slow=", output);
                 Assert.Contains("draw one before and after: cts diagram tasks --move Fast=TaskSlow", output);
 
-                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--move", "F_Reset=TaskFast", "--workspace", root);
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--move", "FB_Reset=TaskFast", "--workspace", root);
                 Assert.True(code == 0, output);
-                Assert.Contains("ok diagram-tasks tasks=2 shared=0 hazards=0 move=\"F_Reset=TaskFast\" hazards_before=1", output);
+                Assert.Contains("ok diagram-tasks tasks=2 shared=0 hazards=0 move=\"FB_Reset=TaskFast\" hazards_before=1", output);
+                Assert.Contains("moved FB_Reset=TaskFast: from TaskSlow to TaskFast: runs every 10 ms instead of 20 ms, priority 1 instead of 2", output);
                 Assert.Contains("fixed: CTS0102 'GVL.nCount' written by 'TaskFast' and 'TaskSlow'", output);
                 // Nothing is shared any more: GVL and both lines drawn as they were.
                 Assert.Contains("    n3[(\"GVL<br>1 hazard → 0\")]", output);
@@ -194,9 +197,10 @@ namespace Cts.Agent.Tests
 
                 foreach (var (move, said) in new[]
                 {
-                    ("F_Reset", "--move takes CODE=TASK, not F_Reset"),
-                    ("F_Reset=Nowhere", "no task is named Nowhere"),
+                    ("FB_Reset", "--move takes CODE=TASK, not FB_Reset"),
+                    ("FB_Reset=Nowhere", "no task is named Nowhere"),
                     ("F_Nothing=TaskFast", "no task of TaskFast's application runs F_Nothing"),
+                    ("F_Show=TaskFast", "F_Show is a function: it runs in the task of the code that calls it; move a program or function block that calls it"),
                 })
                 {
                     (code, _, var error) = CliTests.RunLocal("diagram", "tasks", "--move", move, "--workspace", root);
@@ -207,18 +211,18 @@ namespace Cts.Agent.Tests
                 Assert.Equal(1, code);
                 Assert.Contains("--moves takes no NAME and no --since", refused);
 
-                // The view lists the same moves, each drawn before and after.
+                // The view lists the same moves, each drawn before and after, with its rhythm and warning.
                 var page = Path.Combine(root, "page.html");
                 (code, output, _) = CliTests.RunLocal("diagram", "view", "--out", page, "--no-open", "--workspace", root);
                 Assert.True(code == 0, output);
                 Assert.Contains(" shared=3 moves=2 ", output);
                 var html = File.ReadAllText(page);
-                Assert.Contains("{\"move\":\"F_Reset=TaskFast\",\"from\":\"TaskSlow (cyclic 20 ms, priority 2)\"", html);
-                Assert.Contains("\"tasks|F_Reset=TaskFast|0\":\"flowchart LR", html);
+                Assert.Contains("{\"move\":\"FB_Reset=TaskFast\",\"from\":\"TaskSlow\",\"to\":\"TaskFast\",\"rhythm\":\"runs every 10 ms instead of 20 ms, priority 1 instead of 2\",\"warning\":\"runs 2 times as often", html);
+                Assert.Contains("\"tasks|FB_Reset=TaskFast|0\":\"flowchart LR", html);
                 Assert.Contains("was writes 1", html);
 
                 // The change made: nothing is drawn, and the project still has its two tasks.
-                Write("F_Reset.st", "FUNCTION F_Reset : BOOL\n// --- implementation ---\nF_Reset := TRUE;\n");
+                Write("FB_Reset.st", "FUNCTION_BLOCK FB_Reset\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
                 (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);
                 Assert.True(code == 0, output);
                 Assert.StartsWith("ok diagram-tasks tasks=2 shared=0 hazards=0", output);

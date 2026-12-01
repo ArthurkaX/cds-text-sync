@@ -14,7 +14,7 @@ cts diagram tasks MainTask                                 (what one task shares
 ```
 
 - CTS0102: a global two tasks write. CTS0103: a structure, array or string one task writes and another reads. CTS0104: a program two tasks run, or a GVL's FB instance two tasks call.
-- A finding names, per task, the code that makes the access: `'Fast' (FB_Log.Save) and 'Slow' (Slow)`. That code is what moves.
+- A finding names, per task, the code that makes the access: `'Fast' (FB_Log.Save) and 'Slow' (Slow)`. That code, or the program or block that calls it, is what moves.
 - A global every task only reads is not a hazard and is not drawn.
 
 ## 2. Let cts weigh the moves
@@ -23,30 +23,43 @@ cts diagram tasks MainTask                                 (what one task shares
 cts diagram tasks --moves
 ```
 
-Each line is a block, method, function or program that makes a hazard. The line says which task to run it in instead, and how many hazards that fixes and adds. For example: `move FB_Log.Save=TaskFast: fixes 2, adds 0; from TaskSlow (cyclic 20 ms, priority 2) to TaskFast (cyclic 10 ms, priority 1)`. Moves that add nothing come first. Among those, the most fixed come first, then the least code moved. A move that another one does with less code is left out.
+Each move is a program or a function block that makes a hazard, and the task to run it in instead:
 
-cts weighs only hazards. You judge the rest from the rhythms the line prints:
+- A **program** moves into the other task's list (step 4), or its call moves into a program of the other task.
+- A **function block** moves by calling its instance from a program of the other task. A block moves for every instance: `FB_Motor=TaskFast` means every FB_Motor runs in TaskFast. When only one instance should move, move that one call by hand.
+- A **function, method or action** never moves on its own. It runs in the task of the code that calls it. When it makes the hazard, the move names the nearest program or block that calls it. So does a program or block that several places in the task call. When no single caller fixes anything, the hazard gets no move: change the code that calls it (step 4).
 
-- Code moved into a faster task runs more often and lengthens that task's cycle. Heavy code (string building, logging, a loop over an array) does not belong in a 1 ms task.
-- Code moved into a slower task reacts later. A safety or motion signal does not belong in a 100 ms task.
-- A block moves for every instance: `FB_Motor=TaskFast` means every FB_Motor runs in TaskFast. When only one instance should move, the call of that instance is what moves (step 4).
-- The best move is often between two tasks of the same interval. Two 2 ms tasks at different priorities that share half their globals are one task in practice.
+Each move says how many hazards it fixes and adds, and how it changes how often and how urgently the code runs. For example:
+
+```
+move FB_Log=TaskFast: fixes 2, adds 0; from TaskSlow to TaskFast: runs every 2 ms instead of 50 ms, priority 1 instead of 10
+  [WARN] runs 25 times as often: its run time weighs on TaskFast's 2 ms cycle; more urgent: it now holds up the tasks it waited for
+```
+
+A `[WARN]` line (`warning` in `--json`, orange in `cts diagram view`) marks a move that may not suit the code:
+
+- **Twice as often or more.** The code runs more often and lengthens the fast task's cycle. Heavy code (string building, logging, socket calls, a loop over an array) does not belong in a 1 ms task.
+- **Half as often or less.** The code reacts later. A safety or motion signal does not belong in a 100 ms task.
+- **Another kind of task.** A cyclic task and a freewheeling or event task run the code at paces that cannot be compared.
+- **More urgent.** At a higher priority (a lower number) the code now holds up the tasks it used to wait for.
+
+Moves that add nothing come first. Among those, the most fixed come first, then the least change of rhythm, then the least code moved. A move that another one does with less code and no worse rhythm is left out. The best move is often between two tasks of the same interval: two 2 ms tasks at different priorities that share half their globals are one task in practice.
 
 ## 3. Draw the result before changing anything
 
 ```
-cts diagram tasks --move FB_Log.Save=TaskFast
-cts diagram tasks --move FB_Log.Save=TaskFast --move FB_Alarm=TaskFast
-cts diagram tasks --move FB_Log.Save=TaskFast --moves          (what is left to do after it)
+cts diagram tasks --move FB_Log=TaskFast
+cts diagram tasks --move FB_Log=TaskFast --move PRG_Alarm=TaskFast
+cts diagram tasks --move FB_Log=TaskFast --moves          (what is left to do after it)
 ```
 
-The picture shows both versions. What goes away is dotted and grey, what is new is thick. Changed counts read `(was writes 2)` and `2 hazards → 0`. The answer lists each hazard as `fixed:` or `new:`. Nothing in the project changes.
+The picture shows both versions. What goes away is dotted and grey, what is new is thick. Changed counts read `(was writes 2)` and `2 hazards → 0`. The answer lists each hazard as `fixed:` or `new:`, and each move's rhythm with its warning. `--move` takes a program or a function block; it refuses a function, method or action. Nothing in the project changes.
 
 ## 4. Make the change in the code
 
 Pick the smallest change that makes one task the only writer:
 
-- **Move the call.** Take the call of the block or method out of the program of one task and put it into the program of the other. Pass what it needs through variables that only one task writes.
+- **Move the call.** Take the call of the block, function or method out of the program of one task and put it into the program of the other. Pass what it needs through variables that only one task writes.
 - **Make one task the owner.** Only the owner writes the variable. Another task that wants it changed sets a request flag that only it writes, and the owner acts on the flag and clears its own acknowledge. Two flags, one writer each.
 - **One instance per task.** An FB instance in a GVL that two tasks call becomes two instances, one in each task's program. Shared state goes through owned variables as above.
 - **Copy whole, then flip.** For a structure that one task writes and another reads, the writer fills one of two copies and then writes a single index naming the copy that is ready. The reader reads the index first, then that copy.

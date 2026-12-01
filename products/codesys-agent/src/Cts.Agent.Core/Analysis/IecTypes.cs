@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Numerics;
 using System.Text.RegularExpressions;
 
@@ -17,6 +18,29 @@ namespace Cts.Analysis
             ["DINT"] = Tuple.Create(32, true), ["UDINT"] = Tuple.Create(32, false), ["DWORD"] = Tuple.Create(32, false),
             ["LINT"] = Tuple.Create(64, true), ["ULINT"] = Tuple.Create(64, false), ["LWORD"] = Tuple.Create(64, false),
         };
+
+        static readonly Regex Part = new Regex(@"\G(?<value>\d+(?:\.\d+)?)(?<unit>ms|us|ns|d|h|m|s)", RegexOptions.IgnoreCase);
+        static readonly Dictionary<string, decimal> UnitMilliseconds = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["d"] = 86400000m, ["h"] = 3600000m, ["m"] = 60000m, ["s"] = 1000m, ["ms"] = 1m, ["us"] = 0.001m, ["ns"] = 0.000001m,
+        };
+
+        // The milliseconds of a TIME literal's parts ("1s500ms"), null when
+        // they overflow a decimal.
+        internal static decimal? Milliseconds(string parts, bool negative)
+        {
+            var total = 0m;
+            try
+            {
+                for (var part = Part.Match(parts); part.Success; part = part.NextMatch())
+                    total += decimal.Parse(part.Groups["value"].Value, CultureInfo.InvariantCulture) * UnitMilliseconds[part.Groups["unit"].Value];
+            }
+            catch (OverflowException)
+            {
+                return null;
+            }
+            return negative ? -total : total;
+        }
 
         // The width in bits of an integer or bit-string type, else null.
         internal static int? Bits(string type) => type != null && Integers.TryGetValue(type, out var integer) ? integer.Item1 : (int?)null;

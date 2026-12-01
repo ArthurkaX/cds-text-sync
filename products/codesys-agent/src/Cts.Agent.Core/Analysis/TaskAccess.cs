@@ -107,21 +107,25 @@ namespace Cts.Analysis
     }
 
     // Code run by one task alone among the tasks of its application: a
-    // program, a block, a method or a function, with all it calls, whoever
-    // calls it now. When the search proposes it, also what that fixes and adds.
+    // program or a function block, with all it calls, whoever calls it now.
+    // Only these move: a task's list runs a program, a program of the other
+    // task calls a block's instance. A function, method or action runs in
+    // the task of the code that calls it. When the search proposes a move,
+    // also what that fixes and adds.
     internal sealed class TaskMove
     {
-        // As code names it: PRG_Main, FB_Log, FB_Log.Save.
+        // As code names it: PRG_Main, FB_Log.
         internal string Code, Task;
         // Null: the application of the first task so named.
         internal string Application;
+        // The tasks it leaves and the one it goes to, once made.
         internal List<PlcTask> From;
         internal PlcTask To;
         internal List<TaskHazard> Fixed, Added;
         // How many units the move takes out of a task, theirs and what they call.
         internal int Taken;
 
-        // "FB_Log.Save=TaskSlow", or null when the text is not that.
+        // "FB_Log=TaskSlow", or null when the text is not that.
         internal static TaskMove Parse(string text)
         {
             var at = (text ?? "").IndexOf('=');
@@ -130,6 +134,99 @@ namespace Cts.Analysis
         }
 
         public override string ToString() => Code + "=" + Task;
+
+        // "runs every 2 ms instead of 50 ms, priority 1 instead of 10": how
+        // often and how urgently the code runs after the move and before it.
+        internal string Rhythm()
+        {
+            var parts = new List<string>();
+            var now = Pace(To);
+            var was = From.Select(Pace).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (now.Length > 0 && was.Count > 0 && was.All(pace => pace.Length > 0))
+                parts.Add("runs " + now + (was.Count == 1 && was[0] == now ? " as now"
+                    : " instead of " + TaskAccess.List(was.Select(pace => now.StartsWith("every ", StringComparison.Ordinal) && pace.StartsWith("every ", StringComparison.Ordinal) ? pace.Substring(6) : pace))));
+            var priorities = From.Select(task => task.Priority).Distinct().ToList();
+            if (To.Priority.HasValue && priorities.All(priority => priority.HasValue))
+                parts.Add("priority " + Number(To.Priority.Value) + (priorities.Count == 1 && priorities[0] == To.Priority ? " as now"
+                    : " instead of " + TaskAccess.List(priorities.Select(priority => Number(priority.Value)))));
+            return string.Join(", ", parts);
+        }
+
+        // What the move does to the code's rhythm that may not suit it, or
+        // null: a task twice as fast or more puts the code's run time into
+        // a shorter cycle, one twice as slow or more makes it react later,
+        // one of another kind runs it at another pace, and a more urgent one
+        // makes it hold up the tasks it waited for.
+        internal string Warning()
+        {
+            var faster = 1.0;
+            var slower = 1.0;
+            string other = null;
+            var urgent = false;
+            foreach (var from in From)
+            {
+                var was = Milliseconds(from);
+                var now = Milliseconds(To);
+                if (was.HasValue && now.HasValue && now > 0 && was > 0)
+                {
+                    faster = Math.Max(faster, was.Value / now.Value);
+                    slower = Math.Max(slower, now.Value / was.Value);
+                }
+                else if (!Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase)) other = Kind(from);
+                urgent |= To.Priority < from.Priority;
+            }
+            var reasons = new List<string>();
+            if (faster >= 2) reasons.Add("runs " + Times(faster) + " as often: its run time weighs on " + To.Name + "'s " + To.Interval + " cycle");
+            if (slower >= 2) reasons.Add("runs " + Times(slower) + " less often: it reacts that much later");
+            if (other != null) reasons.Add("runs in a " + Kind(To) + " task instead of a " + other + " one: how often it runs changes");
+            if (urgent) reasons.Add("more urgent: it now holds up the tasks it waited for");
+            return reasons.Count == 0 ? null : string.Join("; ", reasons);
+        }
+
+        // How far the move shifts the code's rhythm, the least first: a
+        // warning, then the factor its interval changes by, then the
+        // priority steps.
+        internal Tuple<bool, double, int> Shift()
+        {
+            var factor = 0.0;
+            var steps = 0;
+            foreach (var from in From)
+            {
+                var was = Milliseconds(from);
+                var now = Milliseconds(To);
+                factor = Math.Max(factor, was > 0 && now > 0 ? Math.Abs(Math.Log(now.Value / was.Value)) : Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase) ? 0 : double.MaxValue);
+                steps = Math.Max(steps, Math.Abs((To.Priority ?? 0) - (from.Priority ?? 0)));
+            }
+            return Tuple.Create(Warning() != null, factor, steps);
+        }
+
+        // "every 10 ms", "on event bStart", "freewheeling", or "".
+        static string Pace(PlcTask task)
+        {
+            var kind = Kind(task);
+            if (kind == "cyclic" && !string.IsNullOrEmpty(task.Interval)) return "every " + task.Interval;
+            if (kind == "event" && !string.IsNullOrEmpty(task.Event)) return "on event " + task.Event;
+            return kind;
+        }
+
+        static string Kind(PlcTask task) => (task.Kind ?? "").ToLowerInvariant();
+
+        // A cyclic task's interval in ms: "200 ms", "1 s" or a literal as
+        // written (t#1s500ms); null for another kind or an interval it cannot read.
+        static double? Milliseconds(PlcTask task)
+        {
+            if (Kind(task) != "cyclic" || string.IsNullOrEmpty(task.Interval)) return null;
+            var parts = Prefix.Replace(task.Interval.Trim(), "").Replace(" ", "");
+            return Parts.IsMatch(parts) ? (double?)IecTypes.Milliseconds(parts, false) : null;
+        }
+
+        static readonly Regex Prefix = new Regex(@"^(?:T|TIME|LT|LTIME)#", RegexOptions.IgnoreCase);
+        static readonly Regex Parts = new Regex(@"^(?:\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s))+$", RegexOptions.IgnoreCase);
+
+        // "25 times", "2.5 times".
+        static string Times(double factor) => factor.ToString("0.#", CultureInfo.InvariantCulture) + " times";
+
+        static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
     }
 
     // The tasks of the view and what their code shares. Tasks of different
@@ -168,8 +265,10 @@ namespace Cts.Analysis
             }
         }
 
-        // The same project with each move made. Throws InvalidOperationException
-        // naming a task no task is named, or code no task of its application runs.
+        // The same project with each move made, and each move told the tasks
+        // it leaves and the one it goes to. Throws InvalidOperationException
+        // naming a task no task is named, code no task of its application
+        // runs, or code that runs in its callers' tasks.
         internal TaskAccess With(IEnumerable<TaskMove> moves)
         {
             var tasks = Tasks.Select(task => task.Copy()).ToList();
@@ -179,10 +278,16 @@ namespace Cts.Analysis
                     && (move.Application == null || task.Application.Equals(move.Application, StringComparison.OrdinalIgnoreCase)))
                     ?? throw new InvalidOperationException("no task is named " + move.Task);
                 var mates = Tasks.Where(task => task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase)).ToList();
-                var key = _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)
+                var run = _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)
                         && (unit.Display().Equals(move.Code, StringComparison.OrdinalIgnoreCase) || unit.QualifiedName.Equals(move.Code, StringComparison.OrdinalIgnoreCase)))
-                    .Select(unit => ExecutionGraph.Key(unit.QualifiedName)).FirstOrDefault(found => mates.Any(task => task.Reached.Contains(found)))
-                    ?? throw new InvalidOperationException("no task of " + to.Name + "'s application runs " + move.Code);
+                    .Where(unit => mates.Any(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName)))).ToList();
+                var code = run.FirstOrDefault(Movable) ?? (run.Count > 0
+                    ? throw new InvalidOperationException(move.Code + " is " + (run[0].Kind == Kinds.Action ? "an " : "a ") + run[0].Kind.Replace("_get", "").Replace("_set", "")
+                        + ": it runs in the task of the code that calls it; move a program or function block that calls it")
+                    : throw new InvalidOperationException("no task of " + to.Name + "'s application runs " + move.Code));
+                var key = ExecutionGraph.Key(code.QualifiedName);
+                move.To = mates.First(task => task.Name.Equals(to.Name, StringComparison.OrdinalIgnoreCase));
+                move.From = mates.Where(task => task != move.To && task.Reached.Contains(key)).ToList();
                 foreach (var task in tasks.Where(task => task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase)))
                 {
                     task.Moved.Remove(key);
@@ -195,27 +300,38 @@ namespace Cts.Analysis
         }
 
         // Each move of code that makes a hazard, from one task of the hazard to
-        // another, that leaves fewer hazards: the code with the accesses, the
-        // program running it, or the program two tasks run. Those that add
-        // none first, the most taken away first, then the least code moved; a move another does with less
-        // code, fixing as much and adding no more, is left out. Only hazards
-        // are weighed: whether the code may run at the other task's interval
-        // and priority is the reader's call.
+        // another, that leaves fewer hazards: the program or block with the
+        // accesses, else the nearest programs and blocks the task runs that
+        // call the function, method or action with them, and the programs of
+        // a task's list the task runs. Those that add none first,
+        // the most taken away first, then the least change of rhythm, then
+        // the least code moved; a move another does with less code, fixing as
+        // much, adding no more and changing the rhythm no more, is left out.
+        // A hazard only a function's calls make, from programs and blocks
+        // that each move alone fixes nothing, gets no move.
         internal List<TaskMove> Moves()
         {
             Dictionary<string, TaskHazard> ByKey(TaskAccess access) => access.Hazards.GroupBy(hazard => hazard.Key).ToDictionary(group => group.Key, group => group.First());
             var before = ByKey(this);
             var moves = new List<TaskMove>();
             var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var callers = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var pair in _graph.Calls)
+                foreach (var callee in pair.Value)
+                {
+                    if (!callers.TryGetValue(callee, out var list)) callers[callee] = list = new List<string>();
+                    list.Add(pair.Key);
+                }
+            var units = _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)).GroupBy(unit => ExecutionGraph.Key(unit.QualifiedName)).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+            // The programs of every task's list, as its reach finds them (MAIN__1a2b3c4d by its header).
+            var listed = new HashSet<string>(Tasks.SelectMany(task => task.Programs.Select(program => _graph.Resolve(program) ?? Program(_snapshot, task, program))).Where(key => key != null), StringComparer.Ordinal);
             foreach (var hazard in Hazards)
             {
                 var involved = hazard.Tasks.Concat(hazard.Readers).Distinct().ToList();
                 foreach (var from in involved)
                 {
-                    var code = hazard.Shared == null ? new List<Unit> { hazard.Unit } : hazard.Shared.ByTask[from].Select(access => access.Unit).ToList();
-                    // The task's programs as its reach finds them (MAIN__1a2b3c4d by its header).
-                    var programs = new HashSet<string>(from.Programs.Select(program => _graph.Resolve(program) ?? Program(_snapshot, from, program)).Where(key => key != null), StringComparer.Ordinal);
-                    code.AddRange(_snapshot.Units.Where(unit => unit.Kind == Kinds.Program && programs.Contains(ExecutionGraph.Key(unit.QualifiedName))));
+                    var code = Movers(hazard.Shared == null ? new List<Unit> { hazard.Unit } : hazard.Shared.ByTask[from].Select(access => access.Unit), from, callers, units, listed);
+                    code.AddRange(_snapshot.Units.Where(unit => unit.Kind == Kinds.Program && listed.Contains(ExecutionGraph.Key(unit.QualifiedName)) && from.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName))));
                     foreach (var unit in code.Distinct())
                         foreach (var to in involved.Where(task => task != from && tried.Add(task.Application + "\n" + unit.Id + "\n" + task.Name)))
                         {
@@ -225,19 +341,43 @@ namespace Cts.Analysis
                             move.Fixed = before.Where(pair => !after.ContainsKey(pair.Key)).Select(pair => pair.Value).ToList();
                             move.Added = after.Where(pair => !before.ContainsKey(pair.Key)).Select(pair => pair.Value).ToList();
                             if (move.Fixed.Count <= move.Added.Count) continue;
-                            var key = ExecutionGraph.Key(unit.QualifiedName);
-                            move.From = Tasks.Where(task => task != to && task.Application.Equals(to.Application, StringComparison.OrdinalIgnoreCase) && task.Reached.Contains(key)).ToList();
                             move.Taken = Tasks.Zip(moved.Tasks, (was, now) => was.Reached.Count(each => !now.Reached.Contains(each))).Sum();
                             moves.Add(move);
                         }
                 }
             }
-            moves = moves.OrderBy(move => move.Added.Count > 0).ThenByDescending(move => move.Fixed.Count - move.Added.Count).ThenBy(move => move.Taken)
+            var shifts = moves.ToDictionary(move => move, move => move.Shift());
+            moves = moves.OrderBy(move => move.Added.Count > 0).ThenByDescending(move => move.Fixed.Count - move.Added.Count)
+                .ThenBy(move => shifts[move].Item1).ThenBy(move => shifts[move].Item2).ThenBy(move => shifts[move].Item3).ThenBy(move => move.Taken)
                 .ThenBy(move => move.Code, StringComparer.OrdinalIgnoreCase).ThenBy(move => move.Task, StringComparer.OrdinalIgnoreCase).ToList();
             IEnumerable<string> Keys(List<TaskHazard> hazards) => hazards.Select(hazard => hazard.Key);
-            return moves.Where(move => !moves.Any(other => other.Taken < move.Taken
+            return moves.Where(move => !moves.Any(other => other.Taken < move.Taken && (!shifts[other].Item1 || shifts[move].Item1)
                 && !Keys(move.Fixed).Except(Keys(other.Fixed)).Any() && !Keys(other.Added).Except(Keys(move.Added)).Any())).ToList();
         }
+
+        // The programs and blocks that carry *code* in task *from*, each to
+        // be moved whole: a program of a task's list, or a program or block
+        // one unit of the task calls. For a function, method or action, and
+        // for a program or block called from all over the task, the nearest
+        // such callers.
+        static List<Unit> Movers(IEnumerable<Unit> code, PlcTask from, Dictionary<string, List<string>> callers, Dictionary<string, Unit> units, HashSet<string> listed)
+        {
+            var found = new List<Unit>();
+            var queue = new Queue<string>(code.Select(unit => ExecutionGraph.Key(unit.QualifiedName)));
+            var seen = new HashSet<string>(queue, StringComparer.Ordinal);
+            while (queue.Count > 0)
+            {
+                var key = queue.Dequeue();
+                var calling = callers.TryGetValue(key, out var list) ? list.Where(caller => from.Reached.Contains(caller)).ToList() : new List<string>();
+                if (units.TryGetValue(key, out var unit) && Movable(unit) && (listed.Contains(key) || calling.Count <= 1)) { found.Add(unit); continue; }
+                foreach (var caller in calling.Where(seen.Add)) queue.Enqueue(caller);
+            }
+            return found;
+        }
+
+        // A program goes in a task's list, a block's instance is called
+        // from a program of the task: what a move can take to another task.
+        static bool Movable(Unit unit) => unit.Kind == Kinds.Program || unit.Kind == Kinds.FunctionBlock;
 
         // Every global the code of a task reads or writes.
         internal List<SharedGlobal> Globals => _shared ?? (_shared = Share());
