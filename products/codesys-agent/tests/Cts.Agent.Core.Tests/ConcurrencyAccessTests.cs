@@ -224,8 +224,8 @@ namespace Cts.Agent.Tests
             Assert.Single(Find("CTS0102", Programs("    nCount : INT;\n", "GVL.nCount := GVL.nCount + 1;\n", "GVL.nCount := 0;\n")));
             // A constant name or an expression is no literal.
             Assert.Single(Find("CTS0102", Programs("    nCount : INT;\n", "GVL.nCount := 0 + 0;\n", "GVL.nCount := 0;\n")));
-            // A literal stored through a VAR_IN_OUT is not seen as one.
-            Assert.Single(Find("CTS0102", Programs("    stCmd : ST_Cmd;\n", "F_Clear(io := GVL.stCmd);\n", "GVL.stCmd.xStart := FALSE;\n", ("ST_Cmd.st", Command), InOut("F_Clear", "io.xStart := FALSE;\n"))));
+            // A literal stored through a VAR_IN_OUT counts as one.
+            Assert.Empty(Find("CTS0102", Programs("    stCmd : ST_Cmd;\n", "F_Clear(io := GVL.stCmd);\n", "GVL.stCmd.xStart := FALSE;\n", ("ST_Cmd.st", Command), InOut("F_Clear", "io.xStart := FALSE;\n"))));
         }
     }
 }

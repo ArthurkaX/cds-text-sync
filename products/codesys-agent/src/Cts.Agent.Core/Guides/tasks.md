@@ -81,5 +81,6 @@ cts import --dry-run -> cts import -> cts build
 ## What it does not see
 
 - Access through a pointer or a reference. A variable handed to a VAR_IN_OUT counts as what the callee does with the parameter.
+- Writes that cannot lose anything, for CTS0102: the same literal from each task, a BOOL flag one task sets and another clears each under a condition (a request and its acknowledgement), and a write under a start-up latch (`IF NOT xInit THEN ... xInit := TRUE; END_IF`).
 - Tasks of different applications. They never share memory, so they are never counted together.
 - Timing. cts knows each task's interval and priority, but not how long its code runs.

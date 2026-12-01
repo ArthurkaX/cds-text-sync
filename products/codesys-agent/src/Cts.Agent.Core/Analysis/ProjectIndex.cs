@@ -54,6 +54,13 @@ namespace Cts.Analysis
         // Handed to a VAR_IN_OUT the callee neither reads nor writes: the
         // code names the variable and reaches none of it.
         internal bool Handed;
+        // A write made once only: in the arm of an IF that needs a latch of
+        // the program or block (IF NOT xInit THEN ... xInit := TRUE;
+        // END_IF), which nothing sets back.
+        internal bool Once;
+        // A write in an arm of an IF or CASE, here or in the callee, so it
+        // runs only when a condition holds, not on every call.
+        internal bool Conditional;
         // The callee whose VAR_IN_OUT takes the variable and reaches the
         // part; null where this code reaches it itself.
         internal Unit Through;
@@ -167,6 +174,7 @@ namespace Cts.Analysis
             var locals = new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
             var text = section.Text;
             var handed = _graph.InOut(unit).ToList();
+            var once = Once(unit);
             foreach (var path in Paths(text))
             {
                 var resolved = Resolve(path.Parts, locals, out var qualified, out var used);
@@ -186,13 +194,15 @@ namespace Cts.Analysis
                     // source, so it is no write.
                     var direct = Access(field, StBlocks.AssignedAt(text, path.Start, path.Selectors));
                     direct.Constant = Stored(text, path.Selectors);
+                    direct.Once = direct.Write && once.Any(arm => arm.Item1 <= direct.Offset && direct.Offset < arm.Item2);
+                    direct.Conditional = direct.Write && Conditional(unit, direct.Offset);
                     found.Add(direct);
                     continue;
                 }
                 // Through a VAR_IN_OUT the callee's writes and reads of the
                 // parameter reach the variable, each part it reaches once.
                 var use = Uses(argument.Callee, argument.Parameter, 0);
-                var writes = Outermost(use.Writes);
+                var writes = Outermost(use.Writes.Select(write => write.Part).ToList());
                 var reads = Outermost(use.Reads).Where(read => !writes.Any(write => Holds(write, read))).ToList();
                 if (writes.Count + reads.Count == 0)
                 {
@@ -204,6 +214,12 @@ namespace Cts.Analysis
                 foreach (var part in writes.Select(part => Access(field + part, true)).Concat(reads.Select(part => Access(field + part, false))))
                 {
                     part.Through = argument.Callee;
+                    if (part.Write)
+                    {
+                        part.Constant = use.Stored(part.Field.Substring(field.Length));
+                        part.Once = once.Any(arm => arm.Item1 <= part.Offset && part.Offset < arm.Item2);
+                        part.Conditional = Conditional(unit, part.Offset) || use.Conditional(part.Field.Substring(field.Length));
+                    }
                     found.Add(part);
                 }
             }
@@ -242,6 +258,86 @@ namespace Cts.Analysis
             return match.Success ? match.Groups["value"].Value.ToUpperInvariant() : null;
         }
 
+        // Whether offset stands in an arm of an IF or CASE of the unit's body.
+        static bool Conditional(Unit unit, int offset) => unit.Tree.Descendants()
+            .Any(block => (block.Kind == "IF" || block.Kind == "CASE") && block.Branches.Any(branch => branch.Body <= offset && offset < branch.End));
+
+        // The BOOL a literal stores: TRUE or 1, FALSE or 0; null for another.
+        internal static bool? Flag(string literal) => literal == "TRUE" || literal == "1" ? true : literal == "FALSE" || literal == "0" ? false : (bool?)null;
+
+        // A condition's operand that needs a BOOL to hold one value: NOT x,
+        // NOT(x), x, x = TRUE, x = FALSE.
+        static readonly Regex Test = new Regex(@"^(?:(?<not>NOT)\s*\(\s*(?<name>[A-Za-z_]\w*)\s*\)|(?<not>NOT)\s+(?<name>[A-Za-z_]\w*)|(?<name>[A-Za-z_]\w*)(?:\s*=\s*(?<value>TRUE|FALSE))?)$", RegexOptions.IgnoreCase);
+        static readonly Regex Either = new Regex(@"\b(?:OR|XOR|OR_ELSE)\b", RegexOptions.IgnoreCase);
+        static readonly Regex And = new Regex(@"\bAND(?:_THEN)?\b", RegexOptions.IgnoreCase);
+        // Whether a latch, by its program or block and name, keeps the value it is set to.
+        readonly Dictionary<string, bool> _latched = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        // Where the unit's code runs once, as absolute offsets: each arm of
+        // an IF that needs a BOOL variable of its program or block (VAR) to
+        // hold the value it starts with, the arm storing the other on every
+        // way through it, and no code storing the first again. A block's
+        // latch is one per instance, and each instance runs the arm once.
+        // An arm that needs the other value (IF xStart THEN xStart :=
+        // FALSE) waits for a trigger set from outside the code, a
+        // visualization or a watch list, and runs again on each.
+        List<Tuple<int, int>> Once(Unit unit)
+        {
+            var arms = new List<Tuple<int, int>>();
+            var home = unit.Kind == Kinds.Program || unit.Kind == Kinds.FunctionBlock ? unit : _snapshot.InstanceOwner(unit);
+            if (home == null || home.Kind != Kinds.Program && home.Kind != Kinds.FunctionBlock) return arms;
+            // A method's or action's own variable hides the block's.
+            var hidden = new HashSet<string>(unit == home ? Enumerable.Empty<string>() : unit.Members().Select(member => member.Name), StringComparer.OrdinalIgnoreCase);
+            var latches = home.Members().Where(member => member.Scope == "VAR" && member.Type.Trim().Equals("BOOL", StringComparison.OrdinalIgnoreCase) && !hidden.Contains(member.Name))
+                .GroupBy(member => member.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => Flag(string.IsNullOrWhiteSpace(group.First().Initial) ? "FALSE" : group.First().Initial.Trim().ToUpperInvariant()), StringComparer.OrdinalIgnoreCase);
+            if (latches.Count == 0) return arms;
+            var text = unit.Body.Text;
+            foreach (var block in unit.Tree.Descendants().Where(block => block.Kind == "IF" && block.End.HasValue))
+                foreach (var branch in block.Branches)
+                {
+                    var condition = Guards.ConditionOf(branch.Label);
+                    if (condition == null || Either.IsMatch(condition)) continue;
+                    foreach (var test in And.Split(condition).Select(operand => Test.Match(operand.Trim())).Where(test => test.Success && latches.ContainsKey(test.Groups["name"].Value)))
+                    {
+                        var name = test.Groups["name"].Value;
+                        var set = test.Groups["not"].Success || test.Groups["value"].Value.Equals("FALSE", StringComparison.OrdinalIgnoreCase);
+                        if (latches[name] != !set) continue;
+                        var sets = Paths(text).Where(path => path.Parts.Length == 1 && path.Parts[0].Equals(name, StringComparison.OrdinalIgnoreCase)
+                            && StBlocks.AssignsAt(text, path.Selectors) && Flag(Stored(text, path.Selectors)) == set).Select(path => unit.Body.At(path.Start)).ToList();
+                        if (block.Covers(sets, branch.Body, branch.End) && Latched(home, name, set)) arms.Add(Tuple.Create(branch.Body, branch.End));
+                    }
+                }
+            return arms;
+        }
+
+        // Whether only set is ever stored in the latch: its program's or
+        // block's code assigns it that literal alone and hands it to no
+        // VAR_IN_OUT or ADR, no other code writes it by a path
+        // (PRG_Main.xInit := FALSE), no block extends the block, and no
+        // instance of it is made anew on each call (a function's VAR, a
+        // VAR_TEMP, an input).
+        bool Latched(Unit home, string name, bool set)
+        {
+            var key = home.Id + "\n" + name + "\n" + set;
+            if (_latched.TryGetValue(key, out var known)) return known;
+            var type = new Regex(@"(?<![\w.])(?:\w+\.)*" + Regex.Escape(Snapshot.LastSegment(home.QualifiedName)) + @"\b", RegexOptions.IgnoreCase);
+            var kept = !_snapshot.Units.Any(unit => unit.Kind == Kinds.FunctionBlock
+                    && Snapshot.LastSegment(StDeclarations.PouHeader(unit.Declaration).Key).Equals(Snapshot.LastSegment(home.QualifiedName), StringComparison.OrdinalIgnoreCase)
+                || unit.Members().Any(member => type.IsMatch(member.Type ?? "") && (member.Scope == "VAR_TEMP" || member.Scope == "VAR_INPUT" || member.Scope == "VAR_OUTPUT"
+                    || member.Scope == "VAR" && unit.Kind != Kinds.Program && unit.Kind != Kinds.FunctionBlock)));
+            foreach (var unit in _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind) && unit.Body.Text.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                if (!kept) break;
+                var own = unit == home || _snapshot.InstanceOwner(unit) == home;
+                var text = unit.Body.Text;
+                var handed = _graph.InOut(unit).ToList();
+                foreach (var path in Paths(text).Where(path => path.Parts[path.Parts.Length - 1].Equals(name, StringComparison.OrdinalIgnoreCase) && (path.Parts.Length == 1) == own))
+                    if (handed.Any(argument => argument.Start == path.Start)
+                        || StBlocks.WrittenAt(text, path.Start, path.Selectors) && (!own || Flag(Stored(text, path.Selectors)) != set)) kept = false;
+            }
+            return _latched[key] = kept;
+        }
+
         // The part of the variable a path reaches past its first *used* names.
         static string Below(string text, NamedPath path, int used) =>
             Indexes(string.Concat(path.Parts.Skip(used).Select(part => "." + part)) + Regex.Replace(text.Substring(path.End, path.Selectors - path.End), @"\s+", "")).Replace("^", "");
@@ -250,7 +346,27 @@ namespace Cts.Analysis
         // the parameter: "" for all of it, ".x", "[]".
         sealed class Use
         {
-            internal readonly List<string> Writes = new List<string>(), Reads = new List<string>();
+            internal readonly List<Store> Writes = new List<Store>();
+            internal readonly List<string> Reads = new List<string>();
+
+            // The literal every write of the part stores, null when one
+            // stores another value or a part below it is written.
+            internal string Stored(string part)
+            {
+                var held = Writes.Where(write => Holds(part, write.Part)).ToList();
+                var literals = held.Select(write => write.Literal).Distinct().ToList();
+                return held.All(write => write.Part.Equals(part, StringComparison.OrdinalIgnoreCase)) && literals.Count == 1 ? literals[0] : null;
+            }
+
+            internal bool Conditional(string part) => Writes.Where(write => Holds(part, write.Part)).All(write => write.Conditional);
+        }
+
+        // A callee's write of a part of its parameter: the literal it stores
+        // (null for another value), whether a condition guards it.
+        sealed class Store
+        {
+            internal string Part, Literal;
+            internal bool Conditional;
         }
 
         // What callee does with its VAR_IN_OUT parameter, in its own code
@@ -278,10 +394,13 @@ namespace Cts.Analysis
                     if (further == use) continue;
                     if (further != null)
                     {
-                        use.Writes.AddRange(further.Writes.Select(part => below + part));
+                        var guarded = Conditional(unit, unit.Body.At(path.Start));
+                        use.Writes.AddRange(further.Writes.Select(write => new Store { Part = below + write.Part, Literal = write.Literal, Conditional = guarded || write.Conditional }));
                         use.Reads.AddRange(further.Reads.Select(part => below + part));
                     }
-                    else (StBlocks.AssignedAt(text, path.Start, path.Selectors) ? use.Writes : use.Reads).Add(below);
+                    else if (StBlocks.AssignedAt(text, path.Start, path.Selectors))
+                        use.Writes.Add(new Store { Part = below, Literal = Stored(text, path.Selectors), Conditional = Conditional(unit, unit.Body.At(path.Start)) });
+                    else use.Reads.Add(below);
                 }
             }
             return use;

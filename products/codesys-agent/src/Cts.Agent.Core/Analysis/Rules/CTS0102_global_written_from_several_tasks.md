@@ -19,13 +19,30 @@ block's output (`fb(Q => GVL.x)`) makes counts. A variable handed to a
 `VAR_IN_OUT` is written by the caller where the callee, or a callee it hands
 the parameter on to, assigns the parameter or a part of it (`F(io :=
 GVL.aCmd[2])` with `io.nSpeed := 5` writes `GVL.aCmd[2].nSpeed`); one the
-callee never names is not touched. Writes that all store one literal
-(`FALSE` in each task, `0` in each) leave the same value whichever comes
-last and are not reported; a literal stored by a callee through a
-`VAR_IN_OUT`, a constant's name or an expression counts as any value. A
-write passed through `ADR`, a pointer or a reference is not seen, nor a
-property's code. A program that two tasks run is reported once, by CTS0104,
-not here for each variable it writes.
+callee never names is not touched. A write passed through `ADR`, a pointer
+or a reference is not seen, nor a property's code. A program that two tasks
+run is reported once, by CTS0104, not here for each variable it writes.
+
+Writes that cannot lose anything are not reported:
+
+- Writes that all store one literal (`FALSE` in each task, `0` in each),
+  also through a `VAR_IN_OUT`: the same value stays whichever comes last. A
+  constant's name or an expression counts as any value.
+- A `BOOL` flag one task only sets and the other only clears, each store
+  under an `IF` or `CASE` (a request and its acknowledgement). Each store
+  is whole and the last one wins, as if the two came in that order; a set
+  while the request is being served merges with it, as requests on a flag
+  do. A number, a computed value, a task that stores both values, or a
+  store on every cycle (a clear that can wipe a set made after the test)
+  is still reported.
+- A write in the arm of `IF NOT xInit THEN ... xInit := TRUE; END_IF` that
+  runs once at start-up: `xInit` is a `BOOL` in the `VAR` of the program or
+  function block (one per instance), the arm needs the value it starts
+  with (`IF xFirst THEN` for `xFirst : BOOL := TRUE`) and sets the other on
+  every way through, and no code sets it back or hands it on. Such a write
+  still counts for CTS0106. `IF xStart THEN xStart := FALSE; ...` with
+  `xStart` starting `FALSE` waits for a trigger set from outside the code,
+  runs again on each, and is reported.
 
 ## Why it is dangerous
 
@@ -70,14 +87,43 @@ IMPLEMENTATION
 xReset := nCount > 100;
 ```
 
+```st good
+VAR_GLOBAL
+    xCall : BOOL;
+    nMode : INT;
+END_VAR
+PROGRAM Fast
+// cts:task TaskFast: Fast
+IMPLEMENTATION
+IF xCall THEN
+    nMode := 2;
+    xCall := FALSE;
+END_IF
+PROGRAM Slow
+// cts:task TaskSlow: Slow
+VAR
+    xInit : BOOL;
+    nPressed : INT;
+END_VAR
+IMPLEMENTATION
+IF NOT xInit THEN
+    nMode := 1;
+    xInit := TRUE;
+END_IF
+IF nPressed > 0 THEN
+    xCall := TRUE;
+END_IF
+```
+
 ## When ignoring is legitimate
 
 - The tasks never run at the same time: one is an init or event task that
   ends before the cyclic ones start, or a mode switch keeps the other idle.
 - The writes are guarded by a lock (`SysSemEnter`/`SysSemLeave`, a
   `TestAndSet` flag) the rule cannot follow.
-- The variable is a handshake one side sets and the other resets, and losing
-  an edge in between does no harm.
+- The variable is a handshake the rule does not take as one (a side stores
+  both values, or clears it on every cycle), and losing an edge in between
+  does no harm.
 
 ## How to fix
 

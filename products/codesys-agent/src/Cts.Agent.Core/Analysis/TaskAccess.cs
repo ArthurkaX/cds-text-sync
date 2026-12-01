@@ -398,13 +398,24 @@ namespace Cts.Analysis
                 // nothing: only the parts two accesses both reach count.
                 var parts = shared.ByTask.Values.SelectMany(list => list).Distinct().ToDictionary(access => access, access => Reach(shared.Member.Type, access.Field ?? ""));
                 bool Meet(GlobalAccess a, GlobalAccess b) => GlobalAccessIndex.Overlap(parts[a].Item1, parts[b].Item1);
+                // A flag where a task's every write stores one value, each
+                // under a condition: one task sets a request, the other
+                // clears it when served or cancelled, and the last store
+                // wins as if the two came in that order. A set while the
+                // request is served merges with it, as a flag does.
+                bool OneValue(GlobalAccess write, List<GlobalAccess> own) => GlobalAccessIndex.Flag(write.Constant) != null
+                    && string.Equals(Resolved(parts[write].Item2)?.Trim(), "BOOL", StringComparison.OrdinalIgnoreCase)
+                    && own.Where(other => other.Write && !other.Once && Meet(write, other)).All(other => other.Conditional
+                        && other.Field.Equals(write.Field, StringComparison.OrdinalIgnoreCase) && GlobalAccessIndex.Flag(other.Constant) == GlobalAccessIndex.Flag(write.Constant));
                 foreach (var tasks in ByApplication(shared.With(access => true)))
                 {
+                    // A write made once, at start-up, races no other.
                     var writes = new HashSet<GlobalAccess>();
                     foreach (var a in tasks)
                         foreach (var b in tasks.Where(b => b != a))
-                            foreach (var write in shared.ByTask[a].Where(access => access.Write))
-                                if (shared.ByTask[b].Any(other => other.Write && Meet(write, other) && !Same(write, other))) writes.Add(write);
+                            foreach (var write in shared.ByTask[a].Where(access => access.Write && !access.Once))
+                                if (shared.ByTask[b].Any(other => other.Write && !other.Once && Meet(write, other) && !Same(write, other)
+                                    && !(write.Field.Equals(other.Field, StringComparison.OrdinalIgnoreCase) && OneValue(write, shared.ByTask[a]) && OneValue(other, shared.ByTask[b])))) writes.Add(write);
                     var writers = tasks.Where(task => shared.ByTask[task].Any(writes.Contains)).ToList();
                     if (writers.Count > 1 && !OneProgram(writes))
                     {
