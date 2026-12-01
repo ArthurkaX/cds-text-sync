@@ -8,7 +8,8 @@ namespace Cts.Docs
     // The folders of the project and what ties them, as a mermaid
     // flowchart: a node per folder right below its application (and the
     // application for what lies in it), a line from the folder whose code
-    // refers to another's objects, saying how many calls, globals and types.
+    // refers to another's objects, saying how many calls, globals, program
+    // variables and types.
     // Two folders that use each other are red. One folder named: its objects
     // in the middle, the folders that use them on the left, those they use
     // on the right (a folder both ways is on both sides), red the few
@@ -147,11 +148,13 @@ namespace Cts.Docs
                 }).ToList();
         }
 
-        // The model of one version, which Render draws.
+        // The model of one version, which Render draws: what is built, as
+        // CTS0107 counts it.
         internal static ProjectStructure Structure(Snapshot snapshot)
         {
-            var graph = new ExecutionGraph(snapshot);
-            return new ProjectStructure(snapshot, graph, new GlobalAccessIndex(snapshot, graph), TaskAccess.Read(snapshot.Root));
+            var built = snapshot.Built();
+            var graph = new ExecutionGraph(built);
+            return new ProjectStructure(built, graph, new GlobalAccessIndex(built, graph), TaskAccess.Read(built.Root));
         }
 
         // The folder *name* names: its name, or its path in the view.
@@ -230,8 +233,8 @@ namespace Cts.Docs
             return version;
         }
 
-        // "calls 3, globals 12, types 2".
-        static string Describe(Edge edge) => string.Join(", ", new[] { FolderReference.Call, FolderReference.Global, FolderReference.Type }
+        // "calls 3, globals 12, program variables 1, types 2".
+        static string Describe(Edge edge) => string.Join(", ", new[] { FolderReference.Call, FolderReference.Global, FolderReference.Variable, FolderReference.Type }
             .Where(edge.Kinds.ContainsKey).Select(kind => kind + " " + edge.Kinds[kind].Count));
 
         // Mermaid's quoted label takes no double quote.

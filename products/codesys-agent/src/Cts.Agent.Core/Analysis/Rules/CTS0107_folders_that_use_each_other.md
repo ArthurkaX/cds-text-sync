@@ -9,12 +9,23 @@ Two folders of one application whose code refers to each other, where one
 side does so only a few times (option `few`, 3 by default) and the other
 many times (option `many`, 10 by default). A folder here is the one right
 below the application, with all its subfolders; an object in the application
-itself belongs to no folder. A reference is a call, a global variable used,
-or a type a variable is declared with, extended or implemented; each counts
-once per object that makes it. A global variable list declaring a variable
-of another folder's type only stores that folder's data and ties nothing.
+itself belongs to no folder. A reference is one of:
 
-The finding is on each of the few references: the ones that close the loop.
+- a call of a function, a program, or a block's method or action;
+- a global variable used;
+- a program's variable used from outside the program: `PRG_Main.nCount`,
+  `PRG_Main.fbAxis()`, `PRG_Main.fbAxis.Stop()`;
+- a type: of a variable, of a structure's field, an alias's base type, a
+  function's result, or one extended or implemented.
+
+Each counts once per object that makes it. A global variable list declaring
+a variable of another folder's type only stores that folder's data and ties
+nothing. A program a task runs is where the code starts: the rest is used
+from it, so its own few uses of a folder are not what ties the two.
+
+There is one finding per object on the few side, a block with its methods
+and actions, at its first reference, naming each of its references and the
+move that cuts them.
 
 ## Why it is dangerous
 
@@ -96,12 +107,21 @@ F_Limit := rIn;
 ## How to fix
 
 `cts diagram modules` draws every folder and what ties them; a loop is red.
-Then, for the few references:
+Its counts are those of this rule. The finding names the move that cuts the
+object's references, chosen from what the whole application uses: it unties
+this loop, ties no two other folders and adds to no other loop, with the
+fewest loops left and then the fewest new uses between folders:
 
-- Move the object that refers into the other folder, when that is where it
-  belongs (a block that knows one machine is not a common one).
-- Move what it refers to into its folder, when only it uses that.
+- Move the object into a folder it uses or that uses it, when that is where
+  it belongs (a block that knows one machine is not a common one). When the
+  move unties other loops of the object too, the finding says which.
+- Move what it refers to into its folder, when only that one uses it. A
+  type moves there only when that folder uses it most; a type many folders
+  use goes, with the types it is made of, into a folder of shared types.
 - Hand in what it needs through an input or a `VAR_IN_OUT` instead of
-  reaching for another folder's global or calling another folder's code.
+  reaching for another folder's global, program variable or code. A type
+  cannot be handed in, nor anything to a program a task runs.
+
+When no one move unties the loop, the finding says so.
 
 `cts diagram modules --since REF` shows afterwards which loops are gone.
