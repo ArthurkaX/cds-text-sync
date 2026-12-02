@@ -2536,12 +2536,19 @@ namespace Cts.Agent.Tests
             var toggle = StViewReader.Read(view).Objects.Single(item => item.Path.Last() == "M_Toggle");
             Assert.Equal("Service members", toggle.Folder);
             var tree = ideHasTheFolder ? TreeWithToggleInFolder(view) : ViewTree(view);
+            var appContainer = Directory.GetFiles(view, ".cds-object.xml", SearchOption.AllDirectories)
+                .First(path => path.Replace('\\', '/').EndsWith("/Application/.cds-object.xml", StringComparison.OrdinalIgnoreCase));
+            var folderEntry = File.ReadAllText(appContainer)
+                .Replace("32d92914-bcb4-4227-b529-32fd90910eca", "f0000000-0000-0000-0000-000000000002")
+                .Replace("<Single Name=\"Name\" Type=\"string\">Application</Single>", "<Single Name=\"Name\" Type=\"string\">Service members</Single>")
+                .Replace("639b491f-5557-464c-af91-1471bac9f549", ObjectKinds.FolderType);
             var calls = new List<string>();
             var current = new Dictionary<string, object> { { "declaration", toggle.Declaration }, { "implementation", toggle.Implementation } };
             var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
             {
                 calls.Add(method + " " + string.Join(" ", args.Where(pair => pair.Key != "declaration" && pair.Key != "implementation").OrderBy(pair => pair.Key).Select(pair => pair.Key + "=" + pair.Value)));
                 if (method == "project.tree") return tree;
+                if (method == "project.export") return SnapshotReply(args, folderEntry);
                 if (method == "objects.settext") return new Dictionary<string, object>();
                 if (method == "objects.texts") return new Dictionary<string, object> { { "objects", new[] { new Dictionary<string, object>(current) { { "guid", Convert.ToString(((IEnumerable<object>)args["guids"]).Single()) } } } } };
                 if (method == "objects.create") return new Dictionary<string, object> { { "guid", "f0000000-0000-0000-0000-000000000002" } };
@@ -2553,6 +2560,10 @@ namespace Cts.Agent.Tests
             var folder = ideHasTheFolder ? "f0000000-0000-0000-0000-000000000001" : "f0000000-0000-0000-0000-000000000002";
             Assert.Equal(ideHasTheFolder ? 0 : 1, calls.Count(call => call.StartsWith("objects.create kind=folder name=Service members parent_guid=", StringComparison.Ordinal)));
             Assert.Single(calls, call => call.StartsWith("objects.move " + guid + " parent_guid=" + folder + " ", StringComparison.Ordinal));
+            // The folder it made lies beside the POU's file as export writes it, so compare finds no difference.
+            var folderFile = Path.Combine(Path.GetDirectoryName(file), "FB_Valve.Service members.xml");
+            Assert.Equal(!ideHasTheFolder, File.Exists(folderFile));
+            if (!ideHasTheFolder) Assert.Contains("FB_Valve.Service members.xml", GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base"));
         }
 
         // An import leaves an object the IDE deleted since the last sync as it is

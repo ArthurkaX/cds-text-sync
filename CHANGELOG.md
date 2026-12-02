@@ -34,6 +34,7 @@ _What changes against 4.1.4. Run the installer line again. `cts analyze` reports
 
 - An object without any text that one side lost (an interface property's `GET` / `END_GET`, an empty accessor or action) now counts as deleted. Before, deleting such a Get in the IDE left `cts import --force` at `text=0` and the IDE without it, and taking `GET` / `END_GET` out of a file to make a property read-only left the IDE's accessor in place (#78).
 - A text object's settings `.xml` (beside its `.st`, or a member's `Owner.Member.xml`) no longer refuses `cts import` and `cts sync`. The MetaObject properties it holds otherwise than the IDE, its access rights among them, are set on the object after its text, through the new agent method `objects.setproperties` (deny key `sync_import_text`); a removed `.xml` takes them out of the object, and the object is named under `updated_settings`. `cts import --force` gives an object the IDE deleted its settings back when it makes it again, and the file takes the new GUID. The pragma keeps the build settings and folder it holds. A field of the object outside the text and the properties still refuses, naming the field and what to do; both sides changed is a conflict, as for another `.xml`. A member's `Owner.Member.xml` is no longer taken for an object of its own (#79).
+- A folder below a POU that an import makes for a member's `Folder="..."` pragma gets its `Owner.Folder.xml` on disk, as `cts export` writes it, so `cts compare` after the import no longer lists it as changed in the IDE.
 
 **Messages**
 

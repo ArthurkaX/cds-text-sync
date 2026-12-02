@@ -17,6 +17,8 @@ namespace Cts.Cli
             List<IDictionary<string, object>> _readBack, _nativeApplyMisses;
             List<NativeWrite> _nativeWrites;
             List<string> _settings, _updatedFieldObjects;
+            // The folders below a POU a member's pragma made, each with its Owner.Folder.xml.
+            readonly List<IdeFile> _memberFolders = new List<IdeFile>();
 
             internal ImportApply(CliCall call, ImportWork work)
             {
@@ -232,13 +234,20 @@ namespace Cts.Cli
                 var owner = string.Join("/", item.Path.Take(item.Path.Length - 1));
                 var target = _work.Created.TryGetValue(owner, out var made) ? made : _work.IdeByPath[owner];
                 var below = item.Folder.Length == 0 ? null : FindNode(_call.Call("project.tree", new Dictionary<string, object>()), target);
+                // A folder below a POU lies beside its file as Owner.Folder.xml, as export writes it.
+                var file = Path.ChangeExtension(item.File, null).Replace('\\', '/');
                 foreach (var name in item.Folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     var folder = Items(below != null && below.TryGetValue("children", out var raw) ? raw : null).FirstOrDefault(child =>
                         string.Equals(Convert.ToString(child["name"]), name, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(Convert.ToString(child["type"]), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase));
-                    target = folder != null ? Convert.ToString(folder["guid"])
-                        : Convert.ToString(_call.Call("objects.create", new Dictionary<string, object> { { "kind", "folder" }, { "name", name }, { "parent_guid", target } })["guid"]);
+                    file += "." + ProjectModel.SafeComponent(name);
+                    if (folder != null) target = Convert.ToString(folder["guid"]);
+                    else
+                    {
+                        target = Convert.ToString(_call.Call("objects.create", new Dictionary<string, object> { { "kind", "folder" }, { "name", name }, { "parent_guid", target } })["guid"]);
+                        _memberFolders.Add(new IdeFile { Guid = target, Path = file + ".xml" });
+                    }
                     below = folder;
                 }
                 _call.Call("objects.move", new Dictionary<string, object> { { "guid", guid }, { "parent_guid", target } });
@@ -530,7 +539,7 @@ namespace Cts.Cli
                 // A folder the import made gets its file as export writes it, so the next export adds none;
                 // a file already there (a renamed folder's) still names the old folder's guid and name.
                 var newFolders = _work.CreatedFolders.Select(key => new IdeFile { Guid = _work.Created[key], Path = FolderFile(key) ?? key + "/.cds-object.xml" }).ToList();
-                var toDisk = WriteIdeFiles(_call, _work.View, _work.Stamps, landedFiles.Concat(ideNativeFiles).Concat(newFolders).ToList());
+                var toDisk = WriteIdeFiles(_call, _work.View, _work.Stamps, landedFiles.Concat(ideNativeFiles).Concat(newFolders).Concat(_memberFolders).ToList());
                 foreach (var path in _work.IdeNewTextFiles)
                 {
                     var full = Path.Combine(_work.View, path.Replace('/', Path.DirectorySeparatorChar));
@@ -562,6 +571,7 @@ namespace Cts.Cli
                     .Concat(_work.ForceRecords.Where(record => _work.ForcedDeletedNames.Contains(record.Name)).Select(record => record.Path))
                     .Concat(_work.FolderRecords.Select(record => record.Path))
                     .Concat(newFolders.Select(item => item.Path))
+                    .Concat(_memberFolders.Select(item => item.Path))
                     .Concat(_work.EmptiedFolders.Select(key => key + "/.cds-object.xml"))
                     .Concat(_work.FolderForms)
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
