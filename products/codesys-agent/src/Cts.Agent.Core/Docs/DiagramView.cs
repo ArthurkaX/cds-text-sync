@@ -44,11 +44,11 @@ namespace Cts.Docs
                 var relations = 0;
                 foreach (var depth in ClassDepths)
                 {
-                    var drawing = ClassDiagram.Render(symbols, symbol.Name, depth);
+                    var drawing = ClassDiagram.Render(symbols, symbol.Label, depth);
                     if (depth == ClassDepths[0]) relations = (int)drawing["relations"];
-                    diagrams["classes|" + symbol.Name + "|" + depth] = drawing["mermaid"];
+                    diagrams["classes|" + symbol.Label + "|" + depth] = drawing["mermaid"];
                 }
-                classes.Add(new Dictionary<string, object> { ["name"] = symbol.Name, ["kind"] = symbol.Kind, ["relations"] = relations });
+                classes.Add(new Dictionary<string, object> { ["name"] = symbol.Label, ["kind"] = symbol.Kind, ["relations"] = relations });
             }
             var roots = new List<object>();
             foreach (var depth in CallDepths) diagrams["calls||" + depth] = CallDiagram.Render(symbols, tasks, null, depth)["mermaid"];
@@ -58,12 +58,12 @@ namespace Cts.Docs
                 foreach (var depth in CallDepths) diagrams["calls|" + task + "|" + depth] = CallDiagram.Render(symbols, tasks, task, depth)["mermaid"];
             }
             // An object that calls only library code draws as itself alone: not listed.
-            foreach (var symbol in Unique(symbols.Where(symbol => CallerKinds.Contains(symbol.Kind) && symbol.Calls.Count > 0 && !tasks.ContainsKey(symbol.Name))))
+            foreach (var symbol in Unique(symbols.Where(symbol => CallerKinds.Contains(symbol.Kind) && symbol.Calls.Count > 0 && !tasks.ContainsKey(symbol.Label))))
             {
-                var calls = (int)CallDiagram.Render(symbols, tasks, symbol.Name, 1)["calls"];
+                var calls = (int)CallDiagram.Render(symbols, tasks, symbol.Label, 1)["calls"];
                 if (calls == 0) continue;
-                roots.Add(new Dictionary<string, object> { ["name"] = symbol.Name, ["kind"] = symbol.Kind, ["calls"] = calls });
-                foreach (var depth in CallDepths) diagrams["calls|" + symbol.Name + "|" + depth] = CallDiagram.Render(symbols, tasks, symbol.Name, depth)["mermaid"];
+                roots.Add(new Dictionary<string, object> { ["name"] = symbol.Label, ["kind"] = symbol.Kind, ["calls"] = calls });
+                foreach (var depth in CallDepths) diagrams["calls|" + symbol.Label + "|" + depth] = CallDiagram.Render(symbols, tasks, symbol.Label, depth)["mermaid"];
             }
             diagrams["tasks||0"] = TaskDiagram.Render(access, null, null, hidden)["mermaid"];
             var shared = TaskDiagram.Entries(access, hidden);
@@ -94,7 +94,7 @@ namespace Cts.Docs
         }
 
         static IEnumerable<DocSymbol> Unique(IEnumerable<DocSymbol> symbols) => symbols.Where(symbol => !symbol.Excluded)
-            .GroupBy(symbol => symbol.Name, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).OrderBy(symbol => symbol.Name, StringComparer.OrdinalIgnoreCase);
+            .GroupBy(symbol => symbol.Label, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).OrderBy(symbol => symbol.Label, StringComparer.OrdinalIgnoreCase);
 
         internal const string Assets = "assets", MermaidFile = "mermaid.min.js";
 

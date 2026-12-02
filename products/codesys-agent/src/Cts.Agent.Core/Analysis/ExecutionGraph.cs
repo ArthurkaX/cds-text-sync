@@ -82,7 +82,7 @@ namespace Cts.Analysis
         internal List<Tuple<Unit, VarMember>> Bare(string name, Unit unit)
         {
             if (!_bare.TryGetValue(Key(name), out var declared)) return new List<Tuple<Unit, VarMember>>();
-            var near = _snapshot.Nearby(declared.Select(each => each.Item1).Distinct(), unit);
+            var near = _snapshot.Nearby(declared.Select(each => each.Item1).Distinct(), unit.SourcePath);
             return declared.Where(each => near.Contains(each.Item1)).ToList();
         }
 
@@ -111,6 +111,10 @@ namespace Cts.Analysis
         internal IEnumerable<Tuple<string, int, string>> CallSites(Unit unit) =>
             _calls.TryGetValue(unit.Id, out var callees) ? _sites[unit.Id].Where(site => callees.Contains(site.Item1)) : Enumerable.Empty<Tuple<string, int, string>>();
 
+        // The project object a call site of unit names: its application's
+        // or the POU pool's.
+        internal Unit Callee(Unit unit, string key) => _snapshot.Nearest(_snapshot.ByName(key).Where(found => Kinds.IsCallable(found.Kind)), unit);
+
         // The variables unit hands to a project callee's VAR_IN_OUT (not
         // CONSTANT), whole or a member or element of one: the callee may
         // change them (Logger(io := table), Copy(table[1])).
@@ -125,7 +129,7 @@ namespace Cts.Analysis
             // A property's use has no arguments.
             foreach (var site in sites.Where(site => site.Item3.EndsWith("(", StringComparison.Ordinal)))
             {
-                var callee = _snapshot.Nearest(_snapshot.ByName(site.Item1).Where(found => Kinds.IsCallable(found.Kind)), unit);
+                var callee = Callee(unit, site.Item1);
                 if (callee == null) continue;
                 var parameters = Family(callee).SelectMany(each => each.VarBlocks).Where(block => block.Scope == "VAR_INPUT" || block.Scope == "VAR_IN_OUT")
                     .SelectMany(block => block.Members.Select(member => Tuple.Create(member.Name, block.Scope == "VAR_IN_OUT", block.Constant))).ToList();

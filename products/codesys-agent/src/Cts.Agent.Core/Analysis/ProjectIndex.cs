@@ -74,7 +74,9 @@ namespace Cts.Analysis
     {
         static readonly Regex PathName = new Regex(@"\b(?<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\b");
         internal static readonly Regex QualifiedOnly = new Regex(@"\{\s*attribute\s+'qualified_only'\s*\}", RegexOptions.IgnoreCase);
-        readonly Dictionary<string, Tuple<Unit, VarMember>> _qualified = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
+        // GVL.x: the lists of that name that declare x, each application's
+        // own GVL among them, in path order.
+        readonly Dictionary<string, List<Tuple<Unit, VarMember>>> _qualified = new Dictionary<string, List<Tuple<Unit, VarMember>>>(StringComparer.OrdinalIgnoreCase);
         // The programs by the name code calls them, several when
         // applications each have one of that name.
         readonly Snapshot _snapshot;
@@ -88,7 +90,11 @@ namespace Cts.Analysis
             _graph = graph;
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsGlobals(unit.Kind)))
                 foreach (var member in unit.Members().Where(m => m.Name.Length > 0))
-                    _qualified[unit.QualifiedName + "." + member.Name] = Tuple.Create(unit, member);
+                {
+                    var key = unit.QualifiedName + "." + member.Name;
+                    if (!_qualified.TryGetValue(key, out var lists)) _qualified[key] = lists = new List<Tuple<Unit, VarMember>>();
+                    lists.Add(Tuple.Create(unit, member));
+                }
         }
 
         // A program's variables live as long as a global's, and any code
@@ -129,7 +135,14 @@ namespace Cts.Analysis
             }
             if (self || Locals(unit).Contains(parts[0])) return null;
             for (var count = parts.Length; count > 1; count--)
-                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) { used = count; return found; }
+                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)
+                    && _snapshot.Nearby(found.Select(each => each.Item1), unit.SourcePath) is var near && near.Count > 0)
+                {
+                    // The POU pool's code runs in every application: of their
+                    // lists of one name it takes the last, not knowing which runs it.
+                    used = count;
+                    return found.Last(each => near.Contains(each.Item1));
+                }
             var program = parts.Length > 1 ? Program(unit, parts[0]) : null;
             var member = program == null ? null : Kept(program, parts[1]);
             if (member != null) { used = 2; return Tuple.Create(program, member); }

@@ -14,6 +14,11 @@ namespace Cts.Docs
     internal sealed class DocSymbol
     {
         internal string Kind, Name, Path, Description = "", Extends = "", BaseType = "", Card;
+        // The folder of its application, null in the POU pool; and that
+        // folder as the label says it, " (Device/PLC Logic/App2)", when
+        // another application or the pool has an object of its name, its
+        // owner's for a member.
+        internal string Application, Where = "";
         internal int Line;
         // Excluded from the build in the IDE: CODESYS does not compile it.
         internal bool Excluded;
@@ -30,6 +35,10 @@ namespace Cts.Docs
         // A GVL's: who reads and who writes its variables.
         internal readonly SortedSet<string> ReadBy = new SortedSet<string>(StringComparer.Ordinal);
         internal readonly SortedSet<string> WrittenBy = new SortedSet<string>(StringComparer.Ordinal);
+
+        // Its name, told from the objects of that name of other applications:
+        // what cards, relations and drawings call it.
+        internal string Label => Name + Where;
     }
 
     // The project's objects from the sync folder's .st files: header,
@@ -46,34 +55,38 @@ namespace Cts.Docs
             [Kinds.Alias] = "ALIAS", [Kinds.Unknown] = "UNKNOWN",
         };
 
-        // The top-level objects, by name, each with its members; library
-        // names a call the project does not resolve ("Name (Library
-        // Version)", or the name with "not found").
+        // The top-level objects, each with its members, each application's
+        // own where two have one of a name; library names a call the
+        // project does not resolve ("Name (Library Version)", or the name
+        // with "not found").
         internal static List<DocSymbol> Build(Snapshot snapshot, Func<string, string> library)
         {
-            var byKey = new Dictionary<string, DocSymbol>(StringComparer.OrdinalIgnoreCase);
+            var byUnit = new Dictionary<Unit, DocSymbol>();
+            var properties = new Dictionary<string, DocSymbol>(StringComparer.OrdinalIgnoreCase);
             var all = new List<DocSymbol>();
             var files = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var unit in snapshot.Units)
             {
                 if (IsAccessor(unit))
                 {
-                    if (!byKey.TryGetValue(unit.OwnerName, out var property))
+                    // A property's accessors lie in its owner's file.
+                    var key = unit.SourcePath + "\n" + unit.OwnerName;
+                    if (!properties.TryGetValue(key, out var property))
                     {
-                        property = Property(snapshot, unit, files);
-                        byKey[unit.OwnerName] = property;
+                        properties[key] = property = Property(snapshot, unit, files);
                         all.Add(property);
                     }
-                    byKey[unit.QualifiedName] = property;
+                    byUnit[unit] = property;
                     continue;
                 }
                 var symbol = FromUnit(unit);
-                if (!byKey.ContainsKey(unit.QualifiedName)) byKey[unit.QualifiedName] = symbol;
+                byUnit[unit] = symbol;
                 all.Add(symbol);
             }
             var tops = new List<DocSymbol>();
             foreach (var symbol in all)
             {
+                symbol.Application = snapshot.Application(symbol.Path)?.TrimEnd('/');
                 var dot = symbol.Name.LastIndexOf('.');
                 var owner = dot > 0 ? all.Where(candidate => candidate != symbol && candidate.Name.Equals(symbol.Name.Substring(0, dot), StringComparison.OrdinalIgnoreCase))
                     .OrderBy(candidate => candidate.Path == symbol.Path ? 0 : 1).FirstOrDefault() : null;
@@ -84,8 +97,12 @@ namespace Cts.Docs
                     owner.Members.Add(symbol);
                 }
             }
-            Relate(snapshot, byKey, library);
-            Inherit(tops);
+            foreach (var named in tops.GroupBy(symbol => symbol.Name, StringComparer.OrdinalIgnoreCase).Where(named => named.Select(symbol => symbol.Application ?? "").Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1))
+                foreach (var symbol in named.Where(symbol => symbol.Application != null)) symbol.Where = In(symbol.Application);
+            foreach (var symbol in all)
+                for (var owner = symbol.Owner; owner != null; owner = owner.Owner) symbol.Where = owner.Where;
+            Relate(snapshot, byUnit, library);
+            Inherit(snapshot, byUnit);
             var cards = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var symbol in tops.OrderBy(symbol => symbol.Name, StringComparer.OrdinalIgnoreCase).ThenBy(symbol => symbol.Path, StringComparer.Ordinal))
             {
@@ -95,6 +112,30 @@ namespace Cts.Docs
                 symbol.Card = card;
             }
             return tops.OrderBy(symbol => symbol.Card, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        internal static string In(string application) => " (" + application + ")";
+
+        // Each task that calls programs, by its label, with its programs'
+        // labels (*symbols* from Build): its application's program of a name,
+        // else the POU pool's, else the name alone (one with no text).
+        internal static Dictionary<string, List<string>> Roots(Snapshot snapshot, List<DocSymbol> symbols)
+        {
+            var roots = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var tasks = PlcTask.Read(snapshot.Root);
+            foreach (var task in tasks.Where(task => task.Programs.Count > 0))
+                roots[Label(task, tasks)] = task.Programs.Select(name => snapshot.Nearby(snapshot.Programs(name), task.File).FirstOrDefault() is Unit program
+                    && symbols.FirstOrDefault(symbol => symbol.Path == program.SourcePath && symbol.Name.Equals(program.QualifiedName, StringComparison.OrdinalIgnoreCase)) is DocSymbol found ? found.Label : name).ToList();
+            return roots;
+        }
+
+        // A task's name, with its application's folder when another
+        // application has a task of that name.
+        static string Label(PlcTask task, List<PlcTask> tasks)
+        {
+            var application = task.Folder().TrimEnd('/');
+            return tasks.Any(other => other.Name.Equals(task.Name, StringComparison.OrdinalIgnoreCase) && !other.Folder().TrimEnd('/').Equals(application, StringComparison.OrdinalIgnoreCase))
+                && application.Length > 0 ? task.Name + In(application) : task.Name;
         }
 
         // A property's GET or SET: the property (its owner name) is the
@@ -243,30 +284,32 @@ namespace Cts.Docs
         }
 
         // Calls (resolved, library, unresolved), the tasks that reach each
-        // object through the calls from their programs, and global access.
-        static void Relate(Snapshot snapshot, Dictionary<string, DocSymbol> byKey, Func<string, string> library)
+        // object through the calls from their programs, and global access,
+        // each unit's to its own symbol: of two applications' PLC_PRG, each
+        // calls, runs in and uses what its application's code does.
+        static void Relate(Snapshot snapshot, Dictionary<Unit, DocSymbol> byUnit, Func<string, string> library)
         {
             var graph = new ExecutionGraph(snapshot);
-            DocSymbol Symbol(string key) => byKey.TryGetValue(key, out var symbol) ? symbol : null;
             var globals = new GlobalAccessIndex(snapshot, graph);
-            foreach (var reached in new TaskAccess(snapshot, graph, globals).Reached()) Symbol(reached.Key)?.Tasks.Add(reached.Value);
+            var access = new TaskAccess(snapshot, graph, globals);
+            var tasks = PlcTask.Read(snapshot.Root);
             foreach (var unit in snapshot.Units)
             {
-                var symbol = Symbol(unit.QualifiedName);
-                if (symbol == null) continue;
-                foreach (var callee in graph.CallSites(unit).Select(site => Symbol(site.Item1)).Where(callee => callee != null && callee != symbol))
+                var symbol = byUnit[unit];
+                symbol.Tasks.UnionWith(access.Running(unit).Select(task => Label(task, tasks)));
+                foreach (var callee in graph.CallSites(unit).Select(site => graph.Callee(unit, site.Item1)).Where(callee => callee != null).Select(callee => byUnit[callee]).Where(callee => callee != symbol))
                 {
-                    symbol.Calls.Add(callee.Name);
-                    callee.CalledBy.Add(symbol.Name);
+                    symbol.Calls.Add(callee.Label);
+                    callee.CalledBy.Add(symbol.Label);
                 }
                 foreach (var outside in new[] { graph.Unresolved, graph.LibraryCalls })
                     if (outside.TryGetValue(unit.Id, out var names)) symbol.Calls.UnionWith(names.Select(library));
                 // A program's own code using its variables uses nothing outside.
-                foreach (var access in globals.AccessesFor(unit).Where(access => !access.Handed && access.Global != (snapshot.InstanceOwner(unit) ?? unit)))
+                foreach (var use in globals.AccessesFor(unit).Where(use => !use.Handed && use.Global != (snapshot.InstanceOwner(unit) ?? unit)))
                 {
-                    (access.Write ? symbol.Writes : symbol.Reads).Add(access.Global.QualifiedName + "." + access.Member.Name);
-                    var list = Symbol(access.Global.QualifiedName);
-                    if (list != null && list != symbol) (access.Write ? list.WrittenBy : list.ReadBy).Add(symbol.Name);
+                    byUnit.TryGetValue(use.Global, out var list);
+                    (use.Write ? symbol.Writes : symbol.Reads).Add(use.Global.QualifiedName + "." + use.Member.Name + list?.Where);
+                    if (list != null && list != symbol) (use.Write ? list.WrittenBy : list.ReadBy).Add(symbol.Label);
                 }
             }
         }
@@ -274,18 +317,29 @@ namespace Cts.Docs
         // A function block or structure inherits its base's variables and
         // methods (the base's own inheritance included); a base outside the
         // project, or one seen before (a cycle the compiler refuses), ends
-        // the chain.
-        static void Inherit(List<DocSymbol> tops)
+        // the chain. A base or interface is the one its code names: its
+        // application's, else the POU pool's.
+        static void Inherit(Snapshot snapshot, Dictionary<Unit, DocSymbol> byUnit)
         {
-            var byName = new Dictionary<string, DocSymbol>(StringComparer.OrdinalIgnoreCase);
-            foreach (var symbol in tops) if (!byName.ContainsKey(symbol.Name)) byName[symbol.Name] = symbol;
-            foreach (var symbol in tops)
+            DocSymbol Named(string name, Unit from) => snapshot.Nearest(snapshot.ByName(name).Where(unit => byUnit[unit].Owner == null), from) is Unit found ? byUnit[found] : null;
+            var bases = new Dictionary<DocSymbol, DocSymbol>();
+            foreach (var top in byUnit.Where(pair => pair.Value.Owner == null).GroupBy(pair => pair.Value).Select(group => group.First()))
+            {
+                var symbol = top.Value;
+                if (Named(symbol.Extends, top.Key) is DocSymbol parent)
+                {
+                    bases[symbol] = parent;
+                    symbol.Extends += parent.Where;
+                }
+                for (var at = 0; at < symbol.Implements.Count; at++) symbol.Implements[at] += Named(symbol.Implements[at], top.Key)?.Where ?? "";
+            }
+            foreach (var symbol in bases.Keys)
             {
                 var seen = new HashSet<DocSymbol> { symbol };
-                for (var current = symbol; byName.TryGetValue(current.Extends, out var parent) && seen.Add(parent); current = parent)
+                for (var current = symbol; bases.TryGetValue(current, out var parent) && seen.Add(parent); current = parent)
                 {
-                    symbol.Inherited.AddRange(parent.Interface.Where(row => row.Name.Length > 0).Select(row => new InterfaceRow { Scope = row.Scope, Name = row.Name, Type = row.Type, From = parent.Name }));
-                    symbol.Inherited.AddRange(parent.Members.Select(member => new InterfaceRow { Scope = member.Kind, Name = Snapshot.LastSegment(member.Name), From = parent.Name }));
+                    symbol.Inherited.AddRange(parent.Interface.Where(row => row.Name.Length > 0).Select(row => new InterfaceRow { Scope = row.Scope, Name = row.Name, Type = row.Type, From = parent.Label }));
+                    symbol.Inherited.AddRange(parent.Members.Select(member => new InterfaceRow { Scope = member.Kind, Name = Snapshot.LastSegment(member.Name), From = parent.Label }));
                 }
             }
         }

@@ -811,13 +811,9 @@ namespace Cts.Analysis
         // any. Two applications may each have a PLC_PRG of their own.
         bool Runs(PlcTask task, Unit unit)
         {
-            var home = _snapshot.Application(unit);
+            var home = _snapshot.Application(unit.SourcePath);
             return home == null || task.Folder().Equals(home, StringComparison.OrdinalIgnoreCase);
         }
-
-        // Each unit key a task reaches, with the name of that task.
-        internal IEnumerable<KeyValuePair<string, string>> Reached() =>
-            Tasks.SelectMany(task => task.Reached.Select(key => new KeyValuePair<string, string>(key, task.Name)));
 
         // The task named *name*, in *application* or, null, in any.
         internal PlcTask Task(string application, string name) => Tasks.FirstOrDefault(task =>

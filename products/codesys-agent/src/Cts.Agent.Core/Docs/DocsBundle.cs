@@ -290,7 +290,7 @@ namespace Cts.Docs
             else
             {
                 text.Append("| Kind | Name | File |\n|---|---|---|\n");
-                foreach (var symbol in project) text.Append("| " + symbol.Kind + " | [" + Cell(symbol.Name) + "](project/" + symbol.Card + ") | `" + Cell(symbol.Path) + "` |\n");
+                foreach (var symbol in project) text.Append("| " + symbol.Kind + " | [" + Cell(symbol.Label) + "](project/" + symbol.Card + ") | `" + Cell(symbol.Path) + "` |\n");
             }
             text.Append("\n## Libraries\n\n");
             if (pages.Count == 0) text.Append("_None documented._\n");
@@ -321,10 +321,10 @@ namespace Cts.Docs
         static string Card(DocSymbol symbol, List<DocSymbol> project)
         {
             var cards = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var top in project) if (!cards.ContainsKey(top.Name)) cards[top.Name] = top.Card;
+            foreach (var top in project) if (!cards.ContainsKey(top.Label)) cards[top.Label] = top.Card;
             string Link(string name) => cards.TryGetValue(name, out var card) ? "[" + name + "](" + card + ")" : "`" + name + "`";
             var text = new StringBuilder();
-            text.Append("# " + symbol.Kind + " " + symbol.Name + "\n\n`" + symbol.Path + "` line " + symbol.Line + "\n\n" + Excluded(symbol));
+            text.Append("# " + symbol.Kind + " " + symbol.Label + "\n\n`" + symbol.Path + "` line " + symbol.Line + "\n\n" + Excluded(symbol));
             if (symbol.Description.Length > 0) text.Append(symbol.Description + "\n\n");
             var declared = new List<string>();
             if (symbol.Extends.Length > 0) declared.Add("- EXTENDS " + Link(symbol.Extends));
@@ -470,7 +470,8 @@ namespace Cts.Docs
                         ["source"] = "project", ["kind"] = symbol.Kind, ["name"] = symbol.Name, ["file"] = symbol.Path, ["line"] = symbol.Line,
                         ["card"] = "project/" + top.Card,
                     };
-                    if (symbol.Owner != null) row["owner"] = symbol.Owner.Name;
+                    if (symbol.Owner != null) row["owner"] = symbol.Owner.Label;
+                    if (symbol.Where.Length > 0) row["application"] = symbol.Application;
                     if (symbol.Excluded) row["excluded_from_build"] = true;
                     Optional(row, "description", symbol.Description);
                     Optional(row, "extends", symbol.Extends);

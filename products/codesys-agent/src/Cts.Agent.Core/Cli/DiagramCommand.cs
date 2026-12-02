@@ -227,7 +227,8 @@ namespace Cts.Cli
             var project = known != null ? known.Name : Path.GetFileName(workspace.Root.TrimEnd('\\', '/'));
             var snapshot = Snapshot.Read(workspace.View);
             var access = TaskDiagram.Access(snapshot);
-            var model = DiagramView.Model(project, ProjectDocs.Build(snapshot, name => name), TaskAccess.Roots(workspace.View), access, Hidden(workspace, snapshot, access, "view"), ModuleDiagram.Structure(snapshot), FsmCommand.Drawings(workspace.View));
+            var symbols = ProjectDocs.Build(snapshot, name => name);
+            var model = DiagramView.Model(project, symbols, ProjectDocs.Roots(snapshot, symbols), access, Hidden(workspace, snapshot, access, "view"), ModuleDiagram.Structure(snapshot), FsmCommand.Drawings(workspace.View));
             var file = Path.GetFullPath(options.Text("out") ?? Path.Combine(Path.GetTempPath(), "cts-diagrams", Unsafe.Replace(project, "_") + ".html"));
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             File.WriteAllText(file, DiagramView.Page(Template(), File.ReadAllText(mermaid), model), new UTF8Encoding(false));
@@ -297,6 +298,15 @@ namespace Cts.Cli
             }
         }
 
+        // What to say of a name several applications have an object of,
+        // whose label names one; null for another name.
+        static string Several(List<DocSymbol> symbols, string name)
+        {
+            var labels = symbols.Concat(symbols.SelectMany(symbol => symbol.Members))
+                .Where(symbol => symbol.Where.Length > 0 && symbol.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(symbol => symbol.Label).OrderBy(label => label, StringComparer.Ordinal).ToList();
+            return labels.Count == 0 ? null : "several applications have an object named " + name + ": give " + string.Join(" or ", labels);
+        }
+
         static AnalyzeWorkspace Resolve(CliOptions options, string work, string kind)
         {
             try
@@ -312,19 +322,20 @@ namespace Cts.Cli
         static IDictionary<string, object> Draw(CliOptions options, string work, string kind)
         {
             var workspace = Resolve(options, work, kind);
-            var symbols = ProjectDocs.Build(Snapshot.Read(workspace.View), name => name);
+            var snapshot = Snapshot.Read(workspace.View);
+            var symbols = ProjectDocs.Build(snapshot, name => name);
             Dictionary<string, object> data;
             if (kind == "classes")
             {
                 var name = options.Arguments.FirstOrDefault();
                 data = ClassDiagram.Render(symbols, name, options.Number("depth", ClassDepth));
-                if (data == null) throw Failure(kind, "no function block, interface, structure or program is named " + name);
+                if (data == null) throw Failure(kind, Several(symbols, name) ?? "no function block, interface, structure or program is named " + name);
             }
             else
             {
                 var from = options.Text("from");
-                data = CallDiagram.Render(symbols, TaskAccess.Roots(workspace.View), from, options.Number("depth", CallDepth));
-                if (data == null) throw Failure(kind, "no task or object is named " + from);
+                data = CallDiagram.Render(symbols, ProjectDocs.Roots(snapshot, symbols), from, options.Number("depth", CallDepth));
+                if (data == null) throw Failure(kind, Several(symbols, from) ?? "no task or object is named " + from);
             }
             data["diagram"] = kind;
             data["project_view"] = workspace.View;

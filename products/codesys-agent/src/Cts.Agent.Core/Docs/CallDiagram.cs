@@ -18,7 +18,7 @@ namespace Cts.Docs
         //: Names a list shows before "... N more".
         const int MostNames = 20;
 
-        // *tasks*: each task with the programs it calls (TaskAccess.Roots).
+        // *tasks*: each task with the programs it calls (ProjectDocs.Roots).
         // From *from* (a task or an object) or, without it, from every task
         // (every program no one calls when there are none), *depth* calls
         // down; null when *from* names neither.
@@ -26,10 +26,10 @@ namespace Cts.Docs
         {
             var byName = new Dictionary<string, DocSymbol>(StringComparer.OrdinalIgnoreCase);
             foreach (var symbol in symbols.Concat(symbols.SelectMany(symbol => symbol.Members)).Where(symbol => !symbol.Excluded))
-                if (!byName.ContainsKey(symbol.Name)) byName[symbol.Name] = symbol;
+                if (!byName.ContainsKey(symbol.Label)) byName[symbol.Label] = symbol;
             List<string> Callees(string name) => byName.TryGetValue(name, out var symbol)
-                ? symbol.Calls.Where(byName.ContainsKey).Select(callee => byName[callee].Name).Distinct().ToList() : new List<string>();
-            List<string> Programs(List<string> names) => names.Select(program => byName.TryGetValue(program, out var symbol) ? symbol.Name : program).Distinct().ToList();
+                ? symbol.Calls.Where(byName.ContainsKey).Select(callee => byName[callee].Label).Distinct().ToList() : new List<string>();
+            List<string> Programs(List<string> names) => names.Select(program => byName.TryGetValue(program, out var symbol) ? symbol.Label : program).Distinct().ToList();
 
             var roots = new List<string>();
             var taskOf = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -37,11 +37,11 @@ namespace Cts.Docs
             {
                 var task = tasks.Keys.FirstOrDefault(key => key.Equals(from, StringComparison.OrdinalIgnoreCase));
                 if (task != null) taskOf[task] = Programs(tasks[task]);
-                else if (byName.TryGetValue(from, out var symbol)) roots.Add(symbol.Name);
+                else if (byName.TryGetValue(from, out var symbol)) roots.Add(symbol.Label);
                 else return null;
             }
             else if (tasks.Count > 0) foreach (var task in tasks.Keys.OrderBy(key => key, StringComparer.OrdinalIgnoreCase)) taskOf[task] = Programs(tasks[task]);
-            else roots.AddRange(symbols.Where(symbol => symbol.Kind == "PROGRAM" && !symbol.Excluded && symbol.CalledBy.Count == 0).Select(symbol => symbol.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase));
+            else roots.AddRange(symbols.Where(symbol => symbol.Kind == "PROGRAM" && !symbol.Excluded && symbol.CalledBy.Count == 0).Select(symbol => symbol.Label).OrderBy(name => name, StringComparer.OrdinalIgnoreCase));
 
             // Breadth first, so a node is drawn at its shallowest level.
             var level = new Dictionary<string, int>(StringComparer.Ordinal);

@@ -44,7 +44,7 @@ namespace Cts.Docs
         {
             var classes = new Dictionary<string, DocSymbol>(StringComparer.OrdinalIgnoreCase);
             foreach (var symbol in symbols.Where(symbol => Kinds.Contains(symbol.Kind) && !symbol.Excluded))
-                if (!classes.ContainsKey(symbol.Name)) classes[symbol.Name] = symbol;
+                if (!classes.ContainsKey(symbol.Label)) classes[symbol.Label] = symbol;
             var whole = string.IsNullOrEmpty(name);
             var relations = Relations(classes).Where(relation => !whole || relation.Label.Length == 0).ToList();
             // Each drawn class's steps from *name*; a line joins two a step apart.
@@ -52,8 +52,8 @@ namespace Cts.Docs
             if (!whole)
             {
                 if (!classes.TryGetValue(name, out var start)) return null;
-                steps[start.Name] = 0;
-                var frontier = new List<string> { start.Name };
+                steps[start.Label] = 0;
+                var frontier = new List<string> { start.Label };
                 for (var step = 1; step <= depth && frontier.Count > 0; step++)
                 {
                     var next = relations.SelectMany(relation => frontier.Contains(relation.From, StringComparer.OrdinalIgnoreCase) ? new[] { relation.To }
@@ -112,11 +112,11 @@ namespace Cts.Docs
         static List<Relation> Relations(Dictionary<string, DocSymbol> classes)
         {
             var relations = new List<Relation>();
-            foreach (var symbol in classes.Values.OrderBy(symbol => symbol.Name, StringComparer.OrdinalIgnoreCase))
+            foreach (var symbol in classes.Values.OrderBy(symbol => symbol.Label, StringComparer.OrdinalIgnoreCase))
             {
-                if (Find(classes, symbol.Extends) is DocSymbol parent) relations.Add(new Relation { From = parent.Name, To = symbol.Name, Arrow = "<|--", Label = "" });
-                foreach (var face in symbol.Implements.Select(face => Find(classes, face)).Where(face => face != null))
-                    relations.Add(new Relation { From = face.Name, To = symbol.Name, Arrow = "<|..", Label = "" });
+                if (Find(classes, symbol.Extends, symbol) is DocSymbol parent) relations.Add(new Relation { From = parent.Label, To = symbol.Label, Arrow = "<|--", Label = "" });
+                foreach (var face in symbol.Implements.Select(face => Find(classes, face, symbol)).Where(face => face != null))
+                    relations.Add(new Relation { From = face.Label, To = symbol.Label, Arrow = "<|..", Label = "" });
                 foreach (var row in symbol.Interface.Where(row => row.Name.Length > 0 && row.Scope != "VAR_TEMP" && row.Scope != "Return"))
                 {
                     var type = row.Type.Trim();
@@ -125,10 +125,10 @@ namespace Cts.Docs
                     if (array.Success) type = type.Substring(array.Length);
                     var pointer = Pointer.Match(type);
                     if (pointer.Success) type = type.Substring(pointer.Length);
-                    var held = Find(classes, TypeName.Match(type).Value);
+                    var held = Find(classes, TypeName.Match(type).Value, symbol);
                     if (held == null || held == symbol) continue;
                     var loose = pointer.Success || row.Scope == "VAR_IN_OUT" || held.Kind == "INTERFACE";
-                    relations.Add(new Relation { From = symbol.Name, To = held.Name, Arrow = loose ? "-->" : "*--", Label = label });
+                    relations.Add(new Relation { From = symbol.Label, To = held.Label, Arrow = loose ? "-->" : "*--", Label = label });
                 }
             }
             return relations;
@@ -137,17 +137,23 @@ namespace Cts.Docs
         static string Labels(List<string> labels) =>
             string.Join(", ", labels.Take(MostLabels)) + (labels.Count > MostLabels ? " +" + (labels.Count - MostLabels) : "");
 
-        static DocSymbol Find(Dictionary<string, DocSymbol> classes, string name)
+        // The class *name* names in the code of *from*: its application's
+        // (labelled with its folder when another application has one of the
+        // name) before the one of the name alone. A base or interface
+        // already names its label (ProjectDocs.Inherit).
+        static DocSymbol Find(Dictionary<string, DocSymbol> classes, string name, DocSymbol from)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            return classes.TryGetValue(name, out var found) || classes.TryGetValue(Snapshot.LastSegment(name), out found) ? found : null;
+            foreach (var each in new[] { name, Snapshot.LastSegment(name) })
+                if (from.Application != null && classes.TryGetValue(each + ProjectDocs.In(from.Application), out var found) || classes.TryGetValue(each, out found)) return found;
+            return null;
         }
 
         // A class with its stereotype and, with *members*, its inputs and
         // outputs, methods and properties.
         static IEnumerable<string> Class(DocSymbol symbol, bool members)
         {
-            var id = Id(symbol.Name);
+            var id = Id(symbol.Label);
             var body = new List<string>();
             if (symbol.Kind != "FUNCTION_BLOCK") body.Add("<<" + symbol.Kind.ToLowerInvariant().Replace('_', ' ') + ">>");
             var rows = !members ? new List<string>() : symbol.Interface.Where(row => row.Name.Length > 0 && Shown.Contains(row.Scope))
@@ -160,7 +166,7 @@ namespace Cts.Docs
                 })).ToList();
             body.AddRange(rows.Take(MostLines));
             if (rows.Count > MostLines) body.Add("... " + (rows.Count - MostLines) + " more");
-            var head = "    class " + id + (id != symbol.Name ? "[\"" + symbol.Name + "\"]" : "");
+            var head = "    class " + id + (id != symbol.Label ? "[\"" + symbol.Label + "\"]" : "");
             if (body.Count == 0) return new[] { head };
             return new[] { head + " {" }.Concat(body.Select(line => "        " + line)).Concat(new[] { "    }" });
         }
