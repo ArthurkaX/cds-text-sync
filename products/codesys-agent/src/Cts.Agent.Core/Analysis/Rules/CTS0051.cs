@@ -74,6 +74,6 @@ namespace Cts.Analysis.Rules
 
         static bool Escapes(string target, string result, HashSet<string> escaping, HashSet<string> own, HashSet<string> owner, RuleContext context) =>
             target.Contains('.') || target.Equals(result, StringComparison.OrdinalIgnoreCase) || escaping.Contains(target)
-            || !own.Contains(target) && (owner.Contains(target) || context.Globals.Declares(target));
+            || !own.Contains(target) && (owner.Contains(target) || context.Graph.Declares(target));
     }
 }

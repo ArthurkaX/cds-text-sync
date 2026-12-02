@@ -50,8 +50,10 @@ namespace Cts.Analysis
         readonly Snapshot _snapshot;
         readonly Dictionary<string, HashSet<string>> _names = new Dictionary<string, HashSet<string>>();
         readonly Dictionary<string, string> _globalTypes = new Dictionary<string, string>();
-        // A GVL variable's type by its bare name, null for a name of several.
-        readonly Dictionary<string, string> _bareTypes = new Dictionary<string, string>();
+        // The GVL variables of each bare name, with their lists: a name may
+        // repeat in the lists of other applications. A qualified_only
+        // list's variables have no bare name.
+        readonly Dictionary<string, List<Tuple<Unit, VarMember>>> _bare = new Dictionary<string, List<Tuple<Unit, VarMember>>>();
         // Each property use, by the caller's id and offset.
         readonly HashSet<string> _properties = new HashSet<string>(StringComparer.Ordinal);
 
@@ -64,14 +66,31 @@ namespace Cts.Analysis
                 Index(Short(unit.QualifiedName), Key(unit.QualifiedName));
             }
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsGlobals(unit.Kind)))
-                foreach (var member in unit.Members().Where(m => !string.IsNullOrEmpty(m.Name) && !string.IsNullOrEmpty(m.Type.Trim())))
+                foreach (var member in unit.Members().Where(m => !string.IsNullOrEmpty(m.Name)))
                 {
-                    _globalTypes[Key(unit.QualifiedName + "." + member.Name)] = member.Type.Trim();
+                    if (!string.IsNullOrEmpty(member.Type.Trim())) _globalTypes[Key(unit.QualifiedName + "." + member.Name)] = member.Type.Trim();
                     if (GlobalAccessIndex.QualifiedOnly.IsMatch(unit.Text ?? "")) continue;
-                    _bareTypes[Key(member.Name)] = _bareTypes.ContainsKey(Key(member.Name)) ? null : member.Type.Trim();
+                    if (!_bare.TryGetValue(Key(member.Name), out var declared)) _bare[Key(member.Name)] = declared = new List<Tuple<Unit, VarMember>>();
+                    declared.Add(Tuple.Create(unit, member));
                 }
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind))) Collect(unit);
         }
+
+        // The GVL variables a bare name reaches from the unit: those of
+        // the lists nearest it, of its own application where another
+        // application declares the name too.
+        internal List<Tuple<Unit, VarMember>> Bare(string name, Unit unit)
+        {
+            if (!_bare.TryGetValue(Key(name), out var declared)) return new List<Tuple<Unit, VarMember>>();
+            var near = Snapshot.Nearby(declared.Select(each => each.Item1).Distinct(), unit);
+            return declared.Where(each => near.Contains(each.Item1)).ToList();
+        }
+
+        // Every GVL variable a bare name reaches from some code.
+        internal IEnumerable<VarMember> BareGlobals => _bare.Values.SelectMany(declared => declared.Select(each => each.Item2));
+
+        // Whether a GVL variable a bare name reaches exists, in one list or several.
+        internal bool Declares(string name) => _bare.ContainsKey(Key(name));
 
         internal static string Key(string name) => (name ?? "").Trim().ToLowerInvariant();
         static string Short(string name) => Snapshot.LastSegment(Key(name));
@@ -192,7 +211,9 @@ namespace Cts.Analysis
             {
                 if (locals.TryGetValue(Key(path), out var type)) return type;
                 if (_globalTypes.TryGetValue(Key(path), out var global)) return global;
-                if (_bareTypes.TryGetValue(Key(path), out var bare)) return bare;
+                // A name the lists near the unit give two types is open.
+                var bare = Bare(path, unit).Select(each => each.Item2.Type.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (bare.Count > 0) return bare.Count == 1 && bare[0].Length > 0 ? bare[0] : null;
                 var dot = path.LastIndexOf('.');
                 if (dot < 0) return null;
                 var prefix = path.Substring(0, dot);

@@ -483,7 +483,7 @@ namespace Cts.Analysis
                                 if (shared.ByTask[b].Any(other => other.Write && !other.Once && Meet(write, other) && !Same(write, other)
                                     && !(write.Field.Equals(other.Field, StringComparison.OrdinalIgnoreCase) && OneValue(write, shared.ByTask[a]) && OneValue(other, shared.ByTask[b])))) writes.Add(write);
                     var writers = tasks.Where(task => shared.ByTask[task].Any(writes.Contains)).ToList();
-                    if (writers.Count > 1 && !OneProgram(writes, tasks))
+                    if (writers.Count > 1 && !OneProgram(writes, writers))
                     {
                         hazards.Add(new TaskHazard { Kind = TaskHazard.Written, Unit = shared.Gvl, Shared = shared, Tasks = writers, Which = writes.Contains });
                         continue;
@@ -546,7 +546,7 @@ namespace Cts.Analysis
                                         found.Add(pair.Item2);
                                     }
                                 }
-                            if (found.Count == 0 || OneProgram(found, tasks)) continue;
+                            if (found.Count == 0 || OneProgram(found, new[] { a, b })) continue;
                             torn.UnionWith(found);
                             if (!writing.Contains(a)) writing.Add(a);
                             if (!readers.Contains(b)) readers.Add(b);
@@ -569,15 +569,15 @@ namespace Cts.Analysis
         // whichever comes last; a bit set in a word is no value of the word.
         static bool Same(GlobalAccess a, GlobalAccess b) => a.Constant != null && b.Constant != null && GlobalAccessIndex.Value(a.Constant) == GlobalAccessIndex.Value(b.Constant) && a.Field.Equals(b.Field, StringComparison.OrdinalIgnoreCase);
 
-        // One program several tasks of the application of *tasks* run is the
-        // program's hazard, not one of the variables its own code (body,
-        // actions, methods) reaches; its method or accessor another task
-        // calls is no such program, nor is one of the POU pool another
-        // application runs too.
-        bool OneProgram(IEnumerable<GlobalAccess> accesses, List<PlcTask> tasks)
+        // One program several tasks run is the program's hazard, not one of
+        // the variables its own code (body, actions, methods) reaches, while
+        // each of the *tasks* that make the accesses runs the program: its
+        // method or accessor a task calls without running it is no such
+        // program, however many others run it.
+        bool OneProgram(IEnumerable<GlobalAccess> accesses, IEnumerable<PlcTask> tasks)
         {
             var code = accesses.Select(access => Program(access.Unit)).Distinct().ToList();
-            return code.Count == 1 && code[0]?.Kind == Kinds.Program && Running(code[0]).Count(task => task.Application.Equals(tasks[0].Application, StringComparison.OrdinalIgnoreCase)) > 1;
+            return code.Count == 1 && code[0]?.Kind == Kinds.Program && tasks.All(task => Reaches(task, code[0]));
         }
 
         Unit Program(Unit unit) => unit.Kind == Kinds.Program ? unit : _snapshot.InstanceOwner(unit);

@@ -21,7 +21,7 @@ namespace Cts.Analysis.Rules
 
         internal override IEnumerable<Finding> Check(Unit unit, RuleContext context)
         {
-            var references = new HashSet<string>(context.Snapshot.MembersSeenBy(unit).Concat(context.Globals.Members)
+            var references = new HashSet<string>(context.Snapshot.MembersSeenBy(unit).Concat(context.Graph.BareGlobals)
                 .Where(member => StDeclarations.ClassifyType(member.Type).Base == "REFERENCE").Select(member => member.Name), StringComparer.OrdinalIgnoreCase);
             if (references.Count == 0) yield break;
             var section = unit.DeclarationSection;

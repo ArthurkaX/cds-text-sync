@@ -139,7 +139,11 @@ namespace Cts.Analysis
 
         // Of units of one name, the one whose file lies nearest the unit's,
         // in its application; null for none.
-        internal static Unit Nearest(IEnumerable<Unit> units, Unit unit)
+        internal static Unit Nearest(IEnumerable<Unit> units, Unit unit) => Nearby(units, unit).FirstOrDefault();
+
+        // Of units of one name, all those whose files lie nearest the
+        // unit's: several where its application has several.
+        internal static List<Unit> Nearby(IEnumerable<Unit> units, Unit unit)
         {
             int Shared(Unit other)
             {
@@ -149,7 +153,9 @@ namespace Cts.Analysis
                 while (count < Math.Min(a.Length, b.Length) - 1 && a[count].Equals(b[count], StringComparison.OrdinalIgnoreCase)) count++;
                 return count;
             }
-            return units.OrderByDescending(Shared).FirstOrDefault();
+            var shared = units.Select(each => Tuple.Create(each, Shared(each))).ToList();
+            var most = shared.Count == 0 ? 0 : shared.Max(each => each.Item2);
+            return shared.Where(each => each.Item2 == most).Select(each => each.Item1).ToList();
         }
         // Whether a declared type is one of the project's function blocks,
         // named in full or by its last segment (Lib.FB_X or FB_X).

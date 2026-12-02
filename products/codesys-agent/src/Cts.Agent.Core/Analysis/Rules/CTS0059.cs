@@ -90,7 +90,7 @@ namespace Cts.Analysis.Rules
             var name = parts.Last().ToLowerInvariant();
             if (type.Has(name)) return false;
             if (parts.Length == 2) return parts[0].Equals(type.Name, StringComparison.OrdinalIgnoreCase);
-            return !seen.Any(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && !context.Globals.Declares(name);
+            return !seen.Any(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && !context.Graph.Declares(name);
         }
 
         // A declaration's initial value: a declared number, or a member name.

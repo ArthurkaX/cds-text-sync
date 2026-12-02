@@ -75,8 +75,6 @@ namespace Cts.Analysis
         static readonly Regex PathName = new Regex(@"\b(?<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\b");
         internal static readonly Regex QualifiedOnly = new Regex(@"\{\s*attribute\s+'qualified_only'\s*\}", RegexOptions.IgnoreCase);
         readonly Dictionary<string, Tuple<Unit, VarMember>> _qualified = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
-        readonly Dictionary<string, Tuple<Unit, VarMember>> _bare = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
-        readonly HashSet<string> _ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // The programs by the name code calls them, several when
         // applications each have one of that name.
         readonly Snapshot _snapshot;
@@ -90,13 +88,7 @@ namespace Cts.Analysis
             _graph = graph;
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsGlobals(unit.Kind)))
                 foreach (var member in unit.Members().Where(m => m.Name.Length > 0))
-                {
                     _qualified[unit.QualifiedName + "." + member.Name] = Tuple.Create(unit, member);
-                    // A qualified_only list's variables have no bare name.
-                    if (QualifiedOnly.IsMatch(unit.Text ?? "")) continue;
-                    if (_bare.TryGetValue(member.Name, out var known) && known.Item1.Id != unit.Id) _ambiguous.Add(member.Name);
-                    else _bare[member.Name] = Tuple.Create(unit, member);
-                }
         }
 
         // A program's variables live as long as a global's, and any code
@@ -142,7 +134,9 @@ namespace Cts.Analysis
             var member = program == null ? null : Kept(program, parts[1]);
             if (member != null) { used = 2; return Tuple.Create(program, member); }
             qualified = false;
-            return _ambiguous.Contains(parts[0]) ? null : _bare.TryGetValue(parts[0], out var bare) ? bare : null;
+            // Two lists near the code that declare the name leave it open.
+            var bare = _graph.Bare(parts[0], unit);
+            return bare.Select(each => each.Item1).Distinct().Count() == 1 ? bare[0] : null;
         }
 
         // Selectors with each index a number ("[3]", "[-1]", "[1,2]") or any
@@ -199,13 +193,6 @@ namespace Cts.Analysis
             Paths(text).Where(path => path.Parts[0].Equals(name, StringComparison.OrdinalIgnoreCase)).Select(path => Tuple.Create(Below(text, path, 1), path.Start, path.Selectors));
 
         static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
-
-        // Every global variable a bare name reaches, a name two GVLs declare
-        // once.
-        internal IEnumerable<VarMember> Members => _bare.Values.Select(global => global.Item2);
-
-        // A global variable a bare name reaches exists, in one GVL or several.
-        internal bool Declares(string name) => _bare.ContainsKey(name);
 
         internal List<GlobalAccess> AccessesFor(Unit unit)
         {

@@ -12,7 +12,11 @@ the code of two or more tasks of one application assigns. What a task runs is it
 their code calls: function blocks (by type, whichever instance), methods,
 actions and functions; of code in an application's folder, only that
 application's, whatever another application's code of the same name (its own
-`PLC_PRG`) calls. Each task in the message lists the code that writes.
+`PLC_PRG`) calls. A child application is taken as an application apart: its
+tasks are not followed into its parent's code nor counted with the parent's
+tasks. A variable named bare is the one of the lists of the code's own
+application where another application declares the name too. Each task in
+the message lists the code that writes.
 
 Only a part both tasks write counts: one task that writes `stCmd.xStart` and
 another that writes `stCmd.xStop` share nothing, while two `BIT` fields, two
@@ -38,7 +42,8 @@ writes what each one's `fbFill` was given. A property read (`fb.P`) runs its `GE
 program); assigning it writes nothing of the instance itself. A
 write passed through `ADR`, a pointer or a reference is not seen. A program that two tasks
 run is reported once, by CTS0104, not here for each variable it writes;
-its method or accessor that another task calls writes in that task.
+its method or accessor that a task which does not run it calls writes in
+that task, however many tasks run the program.
 
 Writes that cannot lose anything are not reported:
 

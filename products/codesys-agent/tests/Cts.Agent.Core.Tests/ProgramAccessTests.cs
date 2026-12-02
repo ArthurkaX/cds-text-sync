@@ -286,6 +286,54 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_global_instance_named_bare_is_the_one_of_its_application_when_another_application_declares_its_name()
+        {
+            const string gvl = "VAR_GLOBAL\n    nCount : INT;\n    fbAxis : FB_Axis;\nEND_VAR\n";
+            var files = new Dictionary<string, string>
+            {
+                ["FB_Axis.st"] = Axis.Replace("aBuf[0] := P_Speed;\n", ""),
+                [App1 + "GVL.st"] = gvl,
+                [App2 + "GVL.st"] = gvl,
+                [App2 + "Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nfbAxis.P_Speed := 3;\n",
+                [App2 + "Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL.nCount := 1;\n",
+            };
+            var tasks = new[] { ("TaskFast", "Fast", "App2"), ("TaskSlow", "Slow", "App2") };
+            Assert.Contains("'TaskFast' (FB_Axis.P_Speed.Set)", Assert.Single(Find("CTS0102", files, tasks)));
+            // Two lists of one application that give the name two types leave it open.
+            files[App2 + "GVL_More.st"] = "VAR_GLOBAL\n    fbAxis : FB_Other;\nEND_VAR\n";
+            Assert.Empty(Find("CTS0102", files, tasks));
+        }
+
+        [Fact]
+        public void A_global_named_bare_is_the_one_of_its_application_when_another_application_declares_its_name()
+        {
+            const string gvl = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n";
+            var files = new Dictionary<string, string>
+            {
+                [App1 + "GVL.st"] = gvl,
+                [App2 + "GVL.st"] = gvl,
+                [App2 + "Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nnCount := nCount + 1;\n",
+                [App2 + "Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nnCount := 0;\n",
+            };
+            Assert.Equal("GVL.nCount", Name(Assert.Single(Find("CTS0102", files, ("TaskFast", "Fast", "App2"), ("TaskSlow", "Slow", "App2")))));
+        }
+
+        [Fact]
+        public void A_program_method_a_third_task_calls_races_the_program_two_tasks_run()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n",
+                ["Prg.st"] = "PROGRAM Prg\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\nEND_PROGRAM\n\nMETHOD Reset\n// --- implementation ---\nGVL.nCount := 0;\nEND_METHOD\n",
+                ["Caller.st"] = "PROGRAM Caller\n// --- implementation ---\nPrg.Reset();\n",
+            };
+            Assert.Contains("'TaskC' (Prg.Reset)", Assert.Single(Find("CTS0102", files, ("TaskA", "Prg", "Application"), ("TaskB", "Prg", "Application"), ("TaskC", "Caller", "Application"))));
+            // Only the tasks that run the program write: CTS0104 reports the program.
+            files["Caller.st"] = "PROGRAM Caller\n// --- implementation ---\n;\n";
+            Assert.Empty(Find("CTS0102", files, ("TaskA", "Prg", "Application"), ("TaskB", "Prg", "Application"), ("TaskC", "Caller", "Application")));
+        }
+
+        [Fact]
         public void A_call_is_read_in_the_text_of_its_own_program_not_of_another_application_program_of_its_name()
         {
             var files = new Dictionary<string, string>
