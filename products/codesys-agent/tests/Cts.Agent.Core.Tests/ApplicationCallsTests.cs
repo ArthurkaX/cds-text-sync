@@ -234,6 +234,53 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_child_application_s_tasks_write_the_globals_of_its_parent_and_are_counted_apart_from_the_parent_s()
+        {
+            const string parent = "Device/PLC Logic/Application/", child = parent + "Child/";
+            var files = new Dictionary<string, string>
+            {
+                [parent + "GVL_Parent.st"] = "VAR_GLOBAL\n    nShared : INT;\nEND_VAR\n",
+                [parent + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nGVL_Parent.nShared := GVL_Parent.nShared + 1;\n",
+                [child + "Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL_Parent.nShared := GVL_Parent.nShared + 1;\n",
+                [child + "Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nnShared := 0;\n",
+            };
+            var hazard = Assert.Single(Hazards(files, ("MainTask", "PLC_PRG", "Application"), ("ChildFast", "Fast", "Application/Child"), ("ChildSlow", "Slow", "Application/Child")));
+            Assert.Contains("'ChildFast' (Fast) and 'ChildSlow' (Slow)", hazard);
+            Assert.DoesNotContain("MainTask", hazard);
+        }
+
+        static List<string> Findings(string rule, Dictionary<string, string> files) => With(files, new[] { ("Main1", "P1", "App1"), ("Main2", "P2", "App2") }, context =>
+        {
+            context.Active = RuleCatalog.All.Single(each => each.Id == rule);
+            return context.Units.SelectMany(unit => context.Active.Check(unit, context)).Select(finding => finding.Location.Path + ": " + finding.Message).ToList();
+        });
+
+        [Fact]
+        public void A_local_hides_a_global_of_its_own_application_only()
+        {
+            var files = new Dictionary<string, string>
+            {
+                [App1 + "GVL.st"] = "VAR_GLOBAL\n    nSpeed : INT;\nEND_VAR\n",
+                [App1 + "P1.st"] = "PROGRAM P1\nVAR\n    nSpeed : INT;\nEND_VAR\n// --- implementation ---\nnSpeed := nSpeed + 1;\n",
+                [App2 + "P2.st"] = "PROGRAM P2\nVAR\n    nSpeed : INT;\nEND_VAR\n// --- implementation ---\nnSpeed := nSpeed + 1;\n",
+            };
+            Assert.Equal(App1 + "P1.st: local symbol 'nSpeed' hides a global variable", Assert.Single(Findings("CTS0070", files)));
+        }
+
+        [Fact]
+        public void A_global_reference_of_another_application_is_no_reference_in_a_declaration()
+        {
+            const string use = "VAR\n    n : INT := rSpeed;\nEND_VAR\n// --- implementation ---\n;\n";
+            var files = new Dictionary<string, string>
+            {
+                [App1 + "GVL.st"] = "VAR_GLOBAL\n    rSpeed : REFERENCE TO INT;\nEND_VAR\n",
+                [App1 + "P1.st"] = "PROGRAM P1\n" + use,
+                [App2 + "P2.st"] = "PROGRAM P2\n" + use,
+            };
+            Assert.StartsWith(App1 + "P1.st: reference 'rSpeed'", Assert.Single(Findings("CTS0093", files)));
+        }
+
+        [Fact]
         public void A_folder_calls_the_pou_of_its_own_application_not_the_one_of_its_name_in_another()
         {
             var files = new Dictionary<string, string>

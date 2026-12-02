@@ -116,6 +116,14 @@ namespace Cts.Docs
 
         internal static string In(string application) => " (" + application + ")";
 
+        // The name of an object's or a task's label, without the application
+        // In() adds: "MainTask (Device/PLC Logic/App1)" -> "MainTask".
+        internal static string Named(string label)
+        {
+            var at = label.IndexOf(" (", StringComparison.Ordinal);
+            return at < 0 ? label : label.Substring(0, at);
+        }
+
         // Each task that calls programs, by its label, with its programs'
         // labels (*symbols* from Build): its application's program of a name,
         // else the POU pool's, else the name alone (one with no text).

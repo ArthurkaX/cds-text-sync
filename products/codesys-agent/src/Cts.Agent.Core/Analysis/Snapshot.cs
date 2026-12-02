@@ -137,14 +137,18 @@ namespace Cts.Analysis
         // The programs code calls by a name: MAIN in a file named MAIN__1a2b3c4d too.
         internal List<Unit> Programs(string name) => _programs.TryGetValue(name ?? "", out var units) ? units : new List<Unit>();
 
-        // Of units of one name, the one whose file lies nearest the unit's,
-        // in its application; null for none.
+        // Of units of one name, the first the unit's code can name that lies
+        // nearest it (Nearby); null for none.
         internal Unit Nearest(IEnumerable<Unit> units, Unit unit) => Nearby(units, unit.SourcePath).FirstOrDefault();
 
         // Of units of one name, all those the code of the file at path (a
-        // unit's, or a task's that names its programs) can name whose files
-        // lie nearest it: its application's before the POU pool's, never
-        // another application's; several where its application has several.
+        // unit's, or a task's that names its programs) can name that lie
+        // nearest it: its application's, then its parent application's (a
+        // child application uses its parent's objects), then the POU pool's,
+        // never another application's; several where its application has
+        // several, in whatever folders, as folders do not scope names. Of
+        // the POU pool's code, whose application is the one that runs it,
+        // those whose files lie nearest its own.
         internal List<Unit> Nearby(IEnumerable<Unit> units, string path)
         {
             int Shared(Unit other)
@@ -156,8 +160,11 @@ namespace Cts.Analysis
                 return count;
             }
             var home = Application(path);
-            bool Seen(Unit other) => home == null || Application(other.SourcePath) is var application && (application == null || application.Equals(home, StringComparison.OrdinalIgnoreCase));
-            var shared = units.Where(Seen).Select(each => Tuple.Create(each, Shared(each))).ToList();
+            bool Seen(Unit other) => home == null || Application(other.SourcePath) is var application && (application == null || home.StartsWith(application, StringComparison.OrdinalIgnoreCase));
+            // An application's folder has more segments than any folder the
+            // POU pool's files share with code in it, a child's than its parent's.
+            int Near(Unit other) => home != null && Application(other.SourcePath) is string application ? application.Split('/').Length : Shared(other);
+            var shared = units.Where(Seen).Select(each => Tuple.Create(each, Near(each))).ToList();
             var most = shared.Count == 0 ? 0 : shared.Max(each => each.Item2);
             return shared.Where(each => each.Item2 == most).Select(each => each.Item1).ToList();
         }

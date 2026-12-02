@@ -58,7 +58,7 @@ namespace Cts.Analysis.Rules
                     }
                     else
                     {
-                        if (!NamesMember(value, type, seen, context)) continue;
+                        if (!NamesMember(value, type, seen, unit, context)) continue;
                         detail = "member " + value + " is not declared";
                     }
                     var start = match.Groups["value"].Index;
@@ -83,14 +83,14 @@ namespace Cts.Analysis.Rules
         // A value that names a member of type it does not declare: the type's
         // own T.x or T#x, or a bare name no variable it can see has. Another
         // qualifier (a GVL, an instance) and an expression are not members.
-        static bool NamesMember(string value, EnumType type, List<VarMember> seen, RuleContext context)
+        static bool NamesMember(string value, EnumType type, List<VarMember> seen, Unit unit, RuleContext context)
         {
             var parts = value.Replace(" ", "").Split('.', '#');
             if (!EnumType.QualifiedName.IsMatch(value.Replace(" ", ""))) return false;
             var name = parts.Last().ToLowerInvariant();
             if (type.Has(name)) return false;
             if (parts.Length == 2) return parts[0].Equals(type.Name, StringComparison.OrdinalIgnoreCase);
-            return !seen.Any(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && !context.Graph.Declares(name);
+            return !seen.Any(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && !context.Graph.Declares(name, unit);
         }
 
         // A declaration's initial value: a declared number, or a member name.

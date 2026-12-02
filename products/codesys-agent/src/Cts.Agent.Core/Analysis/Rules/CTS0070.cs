@@ -24,7 +24,7 @@ namespace Cts.Analysis.Rules
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var member in unit.Members().Where(member => member.Name.Length > 0 && LocalScopes.Contains(member.Scope)))
             {
-                var hidden = ownerNames.Contains(member.Name) ? "member of '" + owner.QualifiedName + "'" : context.Graph.Declares(member.Name) ? "global variable" : null;
+                var hidden = ownerNames.Contains(member.Name) ? "member of '" + owner.QualifiedName + "'" : context.Graph.Declares(member.Name, unit) ? "global variable" : null;
                 var declared = member.Name + " : " + member.Type;
                 if (hidden != null)
                     yield return Finding.In(unit, "local symbol '" + member.Name + "' hides a " + hidden, unit.MemberOffset(member), anchor: member.Name, context: declared);

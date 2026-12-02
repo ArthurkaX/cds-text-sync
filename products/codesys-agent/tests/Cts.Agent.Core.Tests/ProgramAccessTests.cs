@@ -299,8 +299,17 @@ namespace Cts.Agent.Tests
             };
             var tasks = new[] { ("TaskFast", "Fast", "App2"), ("TaskSlow", "Slow", "App2") };
             Assert.Contains("'TaskFast' (FB_Axis.P_Speed.Set)", Assert.Single(Find("CTS0102", files, tasks)));
-            // Two lists of one application that give the name two types leave it open.
+            // Two lists of one application that give the name two types leave
+            // it open, also where one lies in the folder of the code: folders
+            // do not scope names.
             files[App2 + "GVL_More.st"] = "VAR_GLOBAL\n    fbAxis : FB_Other;\nEND_VAR\n";
+            Assert.Empty(Find("CTS0102", files, tasks));
+            files[App2 + "Lines/GVL.st"] = files[App2 + "GVL.st"];
+            files[App2 + "Lines/Fast.st"] = files[App2 + "Fast.st"];
+            files[App2 + "Lines/Slow.st"] = files[App2 + "Slow.st"];
+            foreach (var moved in new[] { "GVL.st", "Fast.st", "Slow.st" }) files.Remove(App2 + moved);
+            files[App2 + "Other/GVL_More.st"] = files[App2 + "GVL_More.st"];
+            files.Remove(App2 + "GVL_More.st");
             Assert.Empty(Find("CTS0102", files, tasks));
         }
 

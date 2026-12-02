@@ -298,14 +298,21 @@ namespace Cts.Cli
             }
         }
 
-        // What to say of a name several applications have an object of,
-        // whose label names one; null for another name.
-        static string Several(List<DocSymbol> symbols, string name)
+        // The label a name given on the command line stands for among the
+        // labels of the objects and tasks it may name: itself when it is
+        // one, else the one label of that name; refused naming them all
+        // where several applications have one.
+        static string Label(string kind, IEnumerable<string> labels, string name)
         {
-            var labels = symbols.Concat(symbols.SelectMany(symbol => symbol.Members))
-                .Where(symbol => symbol.Where.Length > 0 && symbol.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(symbol => symbol.Label).OrderBy(label => label, StringComparer.Ordinal).ToList();
-            return labels.Count == 0 ? null : "several applications have an object named " + name + ": give " + string.Join(" or ", labels);
+            var all = labels.ToList();
+            if (name == null || all.Contains(name, StringComparer.OrdinalIgnoreCase)) return name;
+            var named = all.Where(label => ProjectDocs.Named(label).Equals(name, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.Ordinal).OrderBy(label => label, StringComparer.Ordinal).ToList();
+            if (named.Count > 1) throw Failure(kind, "several applications have an object named " + name + ": give " + string.Join(" or ", named));
+            return named.Count == 1 ? named[0] : name;
         }
+
+        // The labels of the project's objects and their members.
+        static IEnumerable<string> Labels(List<DocSymbol> symbols) => symbols.Concat(symbols.SelectMany(symbol => symbol.Members)).Select(symbol => symbol.Label);
 
         static AnalyzeWorkspace Resolve(CliOptions options, string work, string kind)
         {
@@ -328,14 +335,15 @@ namespace Cts.Cli
             if (kind == "classes")
             {
                 var name = options.Arguments.FirstOrDefault();
-                data = ClassDiagram.Render(symbols, name, options.Number("depth", ClassDepth));
-                if (data == null) throw Failure(kind, Several(symbols, name) ?? "no function block, interface, structure or program is named " + name);
+                data = ClassDiagram.Render(symbols, Label(kind, Labels(symbols), name), options.Number("depth", ClassDepth));
+                if (data == null) throw Failure(kind, "no function block, interface, structure or program is named " + name);
             }
             else
             {
                 var from = options.Text("from");
-                data = CallDiagram.Render(symbols, ProjectDocs.Roots(snapshot, symbols), from, options.Number("depth", CallDepth));
-                if (data == null) throw Failure(kind, Several(symbols, from) ?? "no task or object is named " + from);
+                var roots = ProjectDocs.Roots(snapshot, symbols);
+                data = CallDiagram.Render(symbols, roots, Label(kind, Labels(symbols).Concat(roots.Keys), from), options.Number("depth", CallDepth));
+                if (data == null) throw Failure(kind, "no task or object is named " + from);
             }
             data["diagram"] = kind;
             data["project_view"] = workspace.View;

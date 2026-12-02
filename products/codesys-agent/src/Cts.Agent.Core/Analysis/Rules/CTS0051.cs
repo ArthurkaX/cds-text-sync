@@ -48,7 +48,7 @@ namespace Cts.Analysis.Rules
                 var prefix = text.Substring(start, match.Index - start);
                 var target = Target.Match(prefix);
                 string message;
-                if (target.Success && Escapes(Regex.Replace(target.Groups["target"].Value, @"\s+", ""), result, escaping, ownNames, ownerNames, context))
+                if (target.Success && Escapes(Regex.Replace(target.Groups["target"].Value, @"\s+", ""), result, escaping, ownNames, ownerNames, unit, context))
                     message = "address of local '" + local + "' escapes through destination '" + target.Groups["target"].Value.Replace(" ", "") + "'";
                 else if (!Call.IsMatch(prefix) && !Return.IsMatch(prefix) || KeepsNone(prefix.Substring(0, Math.Max(StCalls.Opening(prefix, prefix.Length), 0)), unit, context)) continue;
                 else message = "address of local '" + local + "' is passed out of its lifetime through a call";
@@ -72,8 +72,8 @@ namespace Cts.Analysis.Rules
             return type != null && Interface.IsMatch(Snapshot.LastSegment(type)) && context.Snapshot.ByName(Snapshot.LastSegment(type)).Count == 0;
         }
 
-        static bool Escapes(string target, string result, HashSet<string> escaping, HashSet<string> own, HashSet<string> owner, RuleContext context) =>
+        static bool Escapes(string target, string result, HashSet<string> escaping, HashSet<string> own, HashSet<string> owner, Unit unit, RuleContext context) =>
             target.Contains('.') || target.Equals(result, StringComparison.OrdinalIgnoreCase) || escaping.Contains(target)
-            || !own.Contains(target) && (owner.Contains(target) || context.Graph.Declares(target));
+            || !own.Contains(target) && (owner.Contains(target) || context.Graph.Declares(target, unit));
     }
 }

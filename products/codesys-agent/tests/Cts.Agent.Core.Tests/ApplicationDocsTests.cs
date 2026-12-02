@@ -114,6 +114,63 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_task_name_two_applications_share_is_the_one_that_runs_programs_and_is_refused_naming_both_where_both_do()
+        {
+            AnalyzeTests.WriteTask(view, "Slow", 3, new[] { "PLC_PRG" }, "App1");
+            AnalyzeTests.WriteTask(view, "Slow", 4, new string[0], "App2");
+            var (code, output, _) = CliTests.RunLocal("diagram", "calls", "--from", "Slow", "--workspace", folder);
+            Assert.True(code == 0, output);
+            Assert.Contains("{{\"task Slow (" + App1 + ")\"}}", output);
+            Assert.Contains("[[\"PLC_PRG (" + App1 + ")\"]]", output);
+            (code, _, var error) = CliTests.RunLocal("diagram", "calls", "--from", "maintask", "--workspace", folder);
+            Assert.Equal(1, code);
+            Assert.Contains("give MainTask (" + App1 + ") or MainTask (" + App2 + ")", error);
+        }
+
+        // A child application (its own task configuration in a folder of its
+        // parent's) uses its parent's objects: its own copy of a name first,
+        // then its parent's, then the POU pool's; the parent never sees the
+        // child's.
+        [Fact]
+        public void A_child_application_s_code_calls_writes_and_extends_what_its_parent_application_has()
+        {
+            const string parent = "Device/PLC Logic/Application", child = parent + "/Child";
+            var work = Path.Combine(folder, "child");
+            var tree = Path.Combine(work, "project-view");
+            void Write(string path, string text)
+            {
+                var file = Path.Combine(tree, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.WriteAllText(file, text);
+            }
+            AnalyzeTests.WriteTask(tree, "MainTask", 1, new[] { "PLC_PRG" }, "Application");
+            AnalyzeTests.WriteTask(tree, "ChildTask", 2, new[] { "ChildPrg" }, "Application/Child");
+            Write(parent + "/PLC_PRG.st", "PROGRAM PLC_PRG\n// --- implementation ---\nGVL_Parent.nShared := GVL_Parent.nShared + 1;\nF_Both();\n");
+            Write(parent + "/GVL_Parent.st", "VAR_GLOBAL\n    nShared : INT;\nEND_VAR\n");
+            Write(parent + "/FB_ParentBase.st", "FUNCTION_BLOCK FB_ParentBase\nVAR_INPUT\n    xIn : BOOL;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
+            Write(parent + "/F_Parent.st", "FUNCTION F_Parent : BOOL\n// --- implementation ---\nF_Parent := TRUE;\nEND_FUNCTION\n");
+            Write(parent + "/F_Both.st", "FUNCTION F_Both : BOOL\n// --- implementation ---\nF_Both := TRUE;\nEND_FUNCTION\n");
+            Write(child + "/F_Both.st", "FUNCTION F_Both : BOOL\n// --- implementation ---\nF_Both := FALSE;\nEND_FUNCTION\n");
+            Write(child + "/FB_Kid.st", "FUNCTION_BLOCK FB_Kid EXTENDS FB_ParentBase\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
+            Write(child + "/ChildPrg.st", "PROGRAM ChildPrg\nVAR\n    fbKid : FB_Kid;\nEND_VAR\n// --- implementation ---\nfbKid(xIn := TRUE);\nF_Parent();\nF_Both();\nGVL_Parent.nShared := 0;\n");
+            var bundle = Path.Combine(work, "docs");
+            var libraries = Path.Combine(work, "codesys");
+            Directory.CreateDirectory(libraries);
+            var (code, output, _) = CliTests.RunLocal("docs", "--workspace", work, "--libraries", libraries, "--out", bundle);
+            Assert.True(code == 0, output);
+            string Card(string name) => File.ReadAllText(Path.Combine(bundle, "project", name));
+
+            var program = Card("ChildPrg.md");
+            Assert.Contains("- Calls: `FB_Kid`, `F_Both (" + child + ")`, `F_Parent`\n", program);
+            Assert.Contains("- Writes: `GVL_Parent.nShared`\n", program);
+            Assert.Contains("- Calls: `F_Both (" + parent + ")`\n", Card("PLC_PRG.md"));
+            // The child's task is not followed into its parent's code.
+            Assert.EndsWith("- Called by: `ChildPrg`\n", Card("F_Parent.md"));
+            Assert.Contains("- Written by: `ChildPrg`, `PLC_PRG`\n", Card("GVL_Parent.md"));
+            Assert.Contains("| VAR_INPUT | xIn | BOOL | [FB_ParentBase](FB_ParentBase.md) |", Card("FB_Kid.md"));
+        }
+
+        [Fact]
         public void A_class_diagram_links_each_application_s_block_to_its_own_base_and_holder()
         {
             var (code, output, _) = CliTests.RunLocal("diagram", "classes", "FB_Step (" + App2 + ")", "--workspace", folder);

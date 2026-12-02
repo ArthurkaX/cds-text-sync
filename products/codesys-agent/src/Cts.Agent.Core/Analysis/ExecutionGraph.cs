@@ -86,11 +86,13 @@ namespace Cts.Analysis
             return declared.Where(each => near.Contains(each.Item1)).ToList();
         }
 
-        // Every GVL variable a bare name reaches from some code.
-        internal IEnumerable<VarMember> BareGlobals => _bare.Values.SelectMany(declared => declared.Select(each => each.Item2));
+        // Every GVL variable a bare name reaches from the unit, of the
+        // types *of* takes.
+        internal IEnumerable<VarMember> BareGlobals(Unit unit, Func<VarMember, bool> of) =>
+            _bare.Where(pair => pair.Value.Any(each => of(each.Item2))).SelectMany(pair => Bare(pair.Key, unit)).Select(each => each.Item2).Where(of);
 
-        // Whether a GVL variable a bare name reaches exists, in one list or several.
-        internal bool Declares(string name) => _bare.ContainsKey(Key(name));
+        // Whether a bare name reaches a GVL variable from the unit, in one list or several.
+        internal bool Declares(string name, Unit unit) => Bare(name, unit).Count > 0;
 
         internal static string Key(string name) => (name ?? "").Trim().ToLowerInvariant();
         static string Short(string name) => Snapshot.LastSegment(Key(name));

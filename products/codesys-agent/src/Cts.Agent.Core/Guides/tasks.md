@@ -85,5 +85,5 @@ cts import --dry-run -> cts import -> cts build
 
 - Access through a pointer or a reference. A variable handed to a VAR_IN_OUT counts as what the callee does with the parameter.
 - Writes that cannot lose anything, for CTS0102: the same literal from each task, a BOOL flag one task sets and another clears each under a condition (a request and its acknowledgement), and a write under a start-up latch (`IF NOT xInit THEN ... xInit := TRUE; END_IF`).
-- Tasks of different applications. They never share memory, so they are never counted together. A child application's tasks are not counted with its parent's either, nor followed into the parent's code.
+- Tasks of different applications. They never share memory, so they are never counted together. A child application's tasks are not counted with its parent's either. The child's code sees the parent's objects (its calls, globals and base blocks count, its own object of a name first), but its tasks are not followed into the parent's code: what a parent's function or block that the child calls writes is in no task.
 - Timing. cts knows each task's interval and priority, but not how long its code runs.

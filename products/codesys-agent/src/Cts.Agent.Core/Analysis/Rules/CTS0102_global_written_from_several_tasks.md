@@ -12,11 +12,15 @@ the code of two or more tasks of one application assigns. What a task runs is it
 their code calls: function blocks (by type, whichever instance), methods,
 actions and functions; of code in an application's folder, only that
 application's, whatever another application's code of the same name (its own
-`PLC_PRG`) calls. A child application is taken as an application apart: its
-tasks are not followed into its parent's code nor counted with the parent's
-tasks. A variable named bare is the one of the lists of the code's own
-application where another application declares the name too. Each task in
-the message lists the code that writes.
+`PLC_PRG`) calls. A child application's code uses its parent's objects:
+its writes to the parent's lists, and the blocks of the parent it extends,
+count, its own object of a name first. Its tasks are still taken as an
+application apart: they are not counted with the parent's tasks, nor
+followed into the parent's code, so what a parent's function the child
+calls writes is in no task. A variable named bare is the one of the lists
+of the code's own application where another application declares the name
+too; two lists of one application that declare it, in whatever folders,
+leave it open. Each task in the message lists the code that writes.
 
 Only a part both tasks write counts: one task that writes `stCmd.xStart` and
 another that writes `stCmd.xStop` share nothing, while two `BIT` fields, two
