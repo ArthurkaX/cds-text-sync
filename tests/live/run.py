@@ -1139,7 +1139,7 @@ def scenario_new_interface_polymorphic(ctx):
     for name in ("I_LiveDev", "FB_LiveDev"):
         with open(os.path.join(folder, name + ".st"), encoding="utf-8") as handle:
             written[name] = handle.read()
-    assert "\nPROPERTY Value : INT\nEND_PROPERTY\n" in written["I_LiveDev"], written["I_LiveDev"]
+    assert "\nPROPERTY Value : INT\nGET\nEND_GET\nSET\nEND_SET\nEND_PROPERTY\n" in written["I_LiveDev"], written["I_LiveDev"]
     assert written["FB_LiveDev"].startswith("FUNCTION_BLOCK FB_LiveDev IMPLEMENTS I_LiveDev\n"), written["FB_LiveDev"]
 
     code, out, err = ctx.cts_ok("import")
