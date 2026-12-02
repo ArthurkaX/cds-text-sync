@@ -10,10 +10,21 @@ namespace Cts.Analysis
     internal sealed class InOutArgument
     {
         internal Unit Callee;
-        internal string Parameter, Name;
+        // Instance: what the call names, as written (fbAxis, PRG_Main.fbAxis).
+        internal string Parameter, Name, Instance;
         // A CONSTANT parameter the callee only reads.
         internal bool Constant;
         // Where the argument stands in the caller's body text.
+        internal int Start, End;
+    }
+
+    // A call of a block's method or action through an instance
+    // (fbAxis.Stop(), PRG_Main.fbAxis.Stop()): it runs in the caller's task.
+    internal sealed class InstanceCall
+    {
+        internal Unit Member;
+        // The instance as written; where the call's name starts and ends.
+        internal string Instance;
         internal int Start, End;
     }
 
@@ -107,10 +118,31 @@ namespace Cts.Analysis
                     var value = named.Success ? named.Groups["value"].Value.TrimEnd() : argument;
                     var variable = Variable(value);
                     if (parameter != null && parameter.Item2 && variable != null)
-                        yield return new InOutArgument { Callee = callee, Parameter = parameter.Item1, Constant = parameter.Item3, Name = variable, Start = start, End = start + value.Length };
+                        yield return new InOutArgument { Callee = callee, Parameter = parameter.Item1, Constant = parameter.Item3, Name = variable, Instance = Called(site.Item3), Start = start, End = start + value.Length };
                 }
             }
         }
+
+        // Each call unit makes of a method or action of a project block
+        // through an instance; THIS^ and a bare name call the code's own.
+        internal IEnumerable<InstanceCall> InstanceCalls(Unit unit)
+        {
+            var key = Key(unit.QualifiedName);
+            if (!Calls.TryGetValue(key, out var callees) || !Sites.TryGetValue(key, out var sites)) yield break;
+            foreach (var site in sites.Where(site => callees.Contains(site.Item1)))
+            {
+                var member = _snapshot.ByName(site.Item1).FirstOrDefault(found => found.Kind == Kinds.Method || found.Kind == Kinds.Action);
+                if (member == null || _snapshot.InstanceOwner(member)?.Kind != Kinds.FunctionBlock) continue;
+                var called = Called(site.Item3);
+                var dot = called.LastIndexOf('.');
+                var head = called.Split('.')[0].ToUpperInvariant();
+                if (dot < 0 || head == "THIS" || head == "SUPER") continue;
+                yield return new InstanceCall { Member = member, Instance = called.Substring(0, dot), Start = site.Item2, End = site.Item2 + site.Item3.TrimEnd('(').TrimEnd().Length };
+            }
+        }
+
+        // The name a call's text calls: "fb . Stop (" is fb.Stop.
+        static string Called(string call) => Regex.Replace(call.TrimEnd('('), @"\s+", "");
 
         // The variable a value is, whole or a member or element of one,
         // however its indexes nest (a[b[i]].x), else null: an expression,

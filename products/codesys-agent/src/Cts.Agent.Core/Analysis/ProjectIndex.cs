@@ -176,8 +176,7 @@ namespace Cts.Analysis
             var found = new List<GlobalAccess>();
             if (!Kinds.IsCallable(unit.Kind) || unit.Body.IsEmpty) return found;
             var section = unit.Body;
-            // A method's or action's names include its block's or program's own.
-            var locals = new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+            var locals = Locals(unit);
             var text = section.Text;
             var handed = _graph.InOut(unit).ToList();
             var once = Once(unit);
@@ -208,28 +207,137 @@ namespace Cts.Analysis
                 // Through a VAR_IN_OUT the callee's writes and reads of the
                 // parameter reach the variable, each part it reaches once.
                 var use = Uses(argument.Callee, argument.Parameter);
-                var writes = Outermost(use.Writes.Select(write => write.Part).ToList());
-                var reads = Outermost(use.Reads).Where(read => !writes.Any(write => Holds(write, read))).ToList();
-                if (writes.Count + reads.Count == 0)
+                var parts = Reached(use);
+                if (parts.Count == 0)
                 {
                     var untouched = Access(field, false);
                     untouched.Handed = true;
                     found.Add(untouched);
                     continue;
                 }
-                foreach (var part in writes.Select(part => Access(field + part, true)).Concat(reads.Select(part => Access(field + part, false))))
+                found.AddRange(parts.Select(part => Through(Access(field + part.Item1, part.Item2), argument.Callee, use, field, once)));
+            }
+            // A method or action called through an instance reaches what the
+            // instance's VAR_IN_OUTs were given where the instance is called,
+            // in the task of this call, not of that one.
+            foreach (var call in _graph.InstanceCalls(unit))
+                foreach (var bound in Bound(unit, call, new List<string>(), out _))
                 {
-                    part.Through = argument.Callee;
-                    if (part.Write)
+                    var resolved = Resolve(bound.Item2.Parts, Locals(bound.Item1), out var qualified, out var used);
+                    if (resolved == null) continue;
+                    var field = Below(bound.Item1.Body.Text, bound.Item2, used);
+                    found.AddRange(Reached(bound.Item3).Select(part => Through(new GlobalAccess
                     {
-                        part.Constant = use.Stored(part.Field.Substring(field.Length));
-                        part.Once = once.Any(arm => arm.Item1 <= part.Offset && part.Offset < arm.Item2);
-                        part.Conditional = Conditional(unit, part.Offset) || use.Conditional(part.Field.Substring(field.Length));
-                    }
-                    found.Add(part);
+                        Unit = unit, Global = resolved.Item1, Member = resolved.Item2, Target = string.Join(".", bound.Item2.Parts), Field = field + part.Item1, Write = part.Item2,
+                        Offset = call.Start, EndOffset = call.End, Confidence = qualified ? "high" : "medium",
+                    }, call.Member, bound.Item3, field, once)));
                 }
+            return found;
+        }
+
+        // A method's or action's names include its block's or program's own.
+        HashSet<string> Locals(Unit unit) => new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+
+        // The parts of a parameter a use reaches, each once: those written
+        // (true), then those only read.
+        static List<Tuple<string, bool>> Reached(Use use)
+        {
+            var writes = Outermost(use.Writes.Select(write => write.Part).ToList());
+            var reads = Outermost(use.Reads).Where(read => !writes.Any(write => Holds(write, read)));
+            return writes.Select(part => Tuple.Create(part, true)).Concat(reads.Select(part => Tuple.Create(part, false))).ToList();
+        }
+
+        // A part reached through callee's parameter, given as *field*: for a
+        // write, the literal the callee stores, whether the write is made
+        // once, and whether a condition guards it here or in the callee.
+        GlobalAccess Through(GlobalAccess part, Unit callee, Use use, string field, List<Tuple<int, int>> once)
+        {
+            part.Through = callee;
+            if (!part.Write) return part;
+            var below = part.Field.Substring(field.Length);
+            part.Constant = use.Stored(below);
+            part.Once = once.Any(arm => arm.Item1 <= part.Offset && part.Offset < arm.Item2);
+            part.Conditional = Conditional(part.Unit, part.Offset) || use.Conditional(below);
+            return part;
+        }
+
+        // What each VAR_IN_OUT of the block the call's instance is was given
+        // where the instance is called, for those the method or action uses:
+        // the code that gives it, its path there and the use. *back* as Uses
+        // has it.
+        List<Tuple<Unit, NamedPath, Use>> Bound(Unit unit, InstanceCall call, List<string> walking, out int back)
+        {
+            back = walking.Count;
+            var found = new List<Tuple<Unit, NamedPath, Use>>();
+            var instance = Instance(unit, call.Instance);
+            if (instance == null) return found;
+            foreach (var parameter in _snapshot.InstanceOwner(call.Member).VarBlocks.Where(block => block.Scope == "VAR_IN_OUT").SelectMany(block => block.Members).Where(member => member.Name.Length > 0))
+            {
+                if (!Bindings.TryGetValue(instance + "\n" + ExecutionGraph.Key(parameter.Name), out var given)) continue;
+                var use = Uses(call.Member, parameter.Name, walking, out var reached);
+                back = Math.Min(back, reached);
+                if (use != null) found.AddRange(given.Select(each => Tuple.Create(each.Item1, each.Item2, use)));
             }
             return found;
+        }
+
+        // Each call of a block instance that gives a VAR_IN_OUT a variable,
+        // by the instance and the parameter: the code and the variable's path.
+        Dictionary<string, List<Tuple<Unit, NamedPath>>> Bindings => _bindings ?? (_bindings = Bind());
+        Dictionary<string, List<Tuple<Unit, NamedPath>>> _bindings;
+
+        Dictionary<string, List<Tuple<Unit, NamedPath>>> Bind()
+        {
+            var bindings = new Dictionary<string, List<Tuple<Unit, NamedPath>>>(StringComparer.Ordinal);
+            foreach (var unit in _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind) && !unit.Body.IsEmpty))
+                foreach (var argument in _graph.InOut(unit).Where(argument => argument.Callee.Kind == Kinds.FunctionBlock))
+                {
+                    var instance = Instance(unit, argument.Instance);
+                    var path = Paths(unit.Body.Text).FirstOrDefault(each => each.Start == argument.Start && each.Selectors == argument.End);
+                    if (instance == null || path == null) continue;
+                    var key = instance + "\n" + ExecutionGraph.Key(argument.Parameter);
+                    if (!bindings.TryGetValue(key, out var list)) bindings[key] = list = new List<Tuple<Unit, NamedPath>>();
+                    list.Add(Tuple.Create(unit, path));
+                }
+            return bindings;
+        }
+
+        // The instance a path names, as the program, block or GVL that
+        // declares its last part and that part: "prg_main.fbaxis", and
+        // "fb_line.fbfill" for the one in every FB_Line; null when the path
+        // names no variable of the project.
+        string Instance(Unit unit, string path)
+        {
+            var parts = path.Split('.');
+            bool Named(VarMember each, int at) => each.Name.Equals(parts[at], StringComparison.OrdinalIgnoreCase);
+            Unit holder;
+            VarMember member;
+            int next;
+            var program = parts.Length > 1 ? _snapshot.ByName(parts[0]).FirstOrDefault(each => each.Kind == Kinds.Program) : null;
+            if (_snapshot.MembersSeenBy(unit).Any(each => Named(each, 0)))
+            {
+                holder = unit.Members().Any(each => Named(each, 0)) ? unit : _snapshot.InstanceOwner(unit);
+                member = holder.Members().First(each => Named(each, 0));
+                next = 1;
+            }
+            else if (program != null)
+            {
+                holder = program;
+                member = program.Members().FirstOrDefault(each => Named(each, 1));
+                next = 2;
+            }
+            else
+            {
+                var global = Resolve(parts, new HashSet<string>(), out _, out next);
+                holder = global?.Item1;
+                member = global?.Item2;
+            }
+            for (; member != null && next < parts.Length; next++)
+            {
+                holder = _snapshot.ByName(Snapshot.LastSegment(member.Type.Trim())).FirstOrDefault(each => each.Kind == Kinds.FunctionBlock);
+                member = holder?.Members().FirstOrDefault(each => Named(each, next));
+            }
+            return member == null ? null : ExecutionGraph.Key(holder.QualifiedName + "." + member.Name);
         }
 
         // A variable path in implementation text: its names, where it
@@ -406,9 +514,42 @@ namespace Cts.Analysis
         }
 
         // What callee does with its VAR_IN_OUT parameter, in its own code
-        // and in the callees it hands the parameter on to; a block's methods
-        // and actions see it too.
+        // and in the callees it hands the parameter on to; of a block's
+        // methods and actions, those its code calls: one called through an
+        // instance runs in the task of that call.
         Use Uses(Unit callee, string parameter) => Uses(callee, parameter, new List<string>(), out _);
+
+        // Callee and the methods and actions of its block it calls, however
+        // deep, that name the parameter as it does.
+        List<Unit> Code(Unit callee, string parameter)
+        {
+            var block = callee.Kind == Kinds.FunctionBlock ? callee : _snapshot.InstanceOwner(callee);
+            var code = new List<Unit> { callee };
+            var queue = new Queue<string>(new[] { ExecutionGraph.Key(callee.QualifiedName) });
+            var seen = new HashSet<string>(queue, StringComparer.Ordinal);
+            while (queue.Count > 0)
+                if (_graph.Calls.TryGetValue(queue.Dequeue(), out var callees))
+                    foreach (var key in callees.Where(seen.Add))
+                    {
+                        var next = _snapshot.ByName(key).FirstOrDefault(each => Kinds.IsCallable(each.Kind) && block != null && _snapshot.InstanceOwner(each) == block);
+                        if (next == null) continue;
+                        if (Sees(next, callee, parameter)) code.Add(next);
+                        queue.Enqueue(key);
+                    }
+            return code;
+        }
+
+        // Whether the code names by *parameter* what callee does: callee
+        // itself, and for a variable of a block the block and its methods
+        // and actions with no variable of their own of that name.
+        bool Sees(Unit code, Unit callee, string parameter)
+        {
+            if (code == callee) return true;
+            bool Declares(Unit unit) => unit.Members().Any(member => member.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase));
+            var block = callee.Kind == Kinds.FunctionBlock ? callee : _snapshot.InstanceOwner(callee);
+            if (block?.Kind != Kinds.FunctionBlock || callee != block && Declares(callee)) return false;
+            return code == block || _snapshot.InstanceOwner(code) == block && !Declares(code);
+        }
 
         // The same, *walking* the callees asked about on the way here. A
         // callee that hands the parameter back to one of them adds nothing
@@ -424,11 +565,8 @@ namespace Cts.Analysis
             if (at >= 0) { back = at; return null; }
             walking.Add(key);
             var use = new Use();
-            var code = new[] { callee }.Concat(callee.Kind == Kinds.FunctionBlock ? _snapshot.OwnedBy(callee.QualifiedName) : Enumerable.Empty<Unit>());
-            foreach (var unit in code.Where(each => Kinds.IsCallable(each.Kind) && !each.Body.IsEmpty))
+            foreach (var unit in Code(callee, parameter).Where(each => !each.Body.IsEmpty))
             {
-                // A method's own variable of that name hides the block's.
-                if (unit != callee && unit.Members().Any(member => member.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase))) continue;
                 var text = unit.Body.Text;
                 var handed = _graph.InOut(unit).ToList();
                 foreach (var path in Paths(text).Where(each => each.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase)))
@@ -448,6 +586,20 @@ namespace Cts.Analysis
                     var guarded = Conditional(unit, unit.Body.At(path.Start));
                     use.Writes.AddRange(further.Writes.Select(write => new Store { Part = below + write.Part, Literal = write.Literal, Conditional = guarded || write.Conditional }));
                     use.Reads.AddRange(further.Reads.Select(part => below + part));
+                }
+                // An instance given the parameter, whose method or action
+                // the code calls.
+                foreach (var call in _graph.InstanceCalls(unit))
+                {
+                    var bound = Bound(unit, call, walking, out var reached);
+                    back = Math.Min(back, reached);
+                    var guarded = Conditional(unit, call.Start);
+                    foreach (var each in bound.Where(each => each.Item2.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase) && Sees(each.Item1, callee, parameter)))
+                    {
+                        var below = Below(each.Item1.Body.Text, each.Item2, 1);
+                        use.Writes.AddRange(each.Item3.Writes.Select(write => new Store { Part = below + write.Part, Literal = write.Literal, Conditional = guarded || write.Conditional }));
+                        use.Reads.AddRange(each.Item3.Reads.Select(part => below + part));
+                    }
                 }
             }
             walking.RemoveAt(walking.Count - 1);

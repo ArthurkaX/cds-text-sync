@@ -19,7 +19,11 @@ block's output (`fb(Q => GVL.x)`) makes counts. A variable handed to a
 `VAR_IN_OUT` is written by the caller where the callee, or a callee it hands
 the parameter on to, assigns the parameter or a part of it (`F(io :=
 GVL.aCmd[2])` with `io.nSpeed := 5` writes `GVL.aCmd[2].nSpeed`); one the
-callee never names is not touched. A write passed through `ADR`, a pointer
+callee never names is not touched. A block's method or action called
+through an instance (`Fast.fbFill.Clear()`) writes what the instance's
+`VAR_IN_OUT` was given (`fbFill(aBuf := GVL.aBuf)`) in the task that calls
+the method; one the block's own code calls, in the task that calls the
+instance. A write passed through `ADR`, a pointer
 or a reference is not seen, nor a property's code. A program that two tasks
 run is reported once, by CTS0104, not here for each variable it writes.
 

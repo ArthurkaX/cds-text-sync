@@ -77,9 +77,9 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
-        public void A_block_and_its_methods_write_what_a_var_in_out_of_the_block_holds()
+        public void A_block_and_the_methods_its_body_calls_write_what_a_var_in_out_of_the_block_holds()
         {
-            const string block = "FUNCTION_BLOCK FB_Fill\nVAR_IN_OUT\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n\nMETHOD Clear\n// --- implementation ---\naBuf[0] := 0;\nEND_METHOD\n";
+            const string block = "FUNCTION_BLOCK FB_Fill\nVAR_IN_OUT\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\nClear();\nEND_FUNCTION_BLOCK\n\nMETHOD Clear\n// --- implementation ---\naBuf[0] := 0;\nEND_METHOD\n";
             var files = Programs("    aBuf : ARRAY[0..9] OF INT;\n", "fb(aBuf := GVL.aBuf);\n", "GVL.aBuf[0] := 1;\n", ("FB_Fill.st", block));
             files["Fast.st"] = files["Fast.st"].Replace("    x : INT;", "    fb : FB_Fill;");
             Assert.Single(Find("CTS0102", files));
