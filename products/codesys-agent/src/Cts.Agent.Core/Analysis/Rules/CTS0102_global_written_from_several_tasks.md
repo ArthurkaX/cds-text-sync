@@ -24,7 +24,8 @@ block's output (`fb(Q => GVL.x)`) makes counts. A variable handed to a
 the parameter on to, assigns the parameter or a part of it (`F(io :=
 GVL.aCmd[2])` with `io.nSpeed := 5` writes `GVL.aCmd[2].nSpeed`); one the
 callee never names is not touched. `THIS^.x` handed so is `x`, and
-`THIS^.io` in the callee or its methods is the parameter as `io` is. A block's method or action called
+`THIS^.io` in the callee or its methods is the parameter as `io` is, also
+in a method with its own `io`, which `io` alone names. A block's method or action called
 through an instance (`Fast.fbFill.Clear()`) writes what the instance's
 `VAR_IN_OUT` was given (`fbFill(aBuf := GVL.aBuf)`) in the task that calls
 the method; one the block's own code calls, in the task that calls the

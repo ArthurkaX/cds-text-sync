@@ -242,7 +242,7 @@ namespace Cts.Analysis
                 }
                 // Through a VAR_IN_OUT the callee's writes and reads of the
                 // parameter reach the variable, each part it reaches once.
-                var use = Uses(argument.Callee, argument.Parameter);
+                var use = Uses(argument.Callee, argument.Callee, argument.Parameter);
                 var parts = Reached(use);
                 if (parts.Count == 0)
                 {
@@ -317,18 +317,9 @@ namespace Cts.Analysis
                 var given = instance.SelectMany((key, at) => Bindings.TryGetValue(key + "\n" + ExecutionGraph.Key(parameter.Name), out var each)
                     ? each.Where(binding => at == 0 || binding.Item3 == key) : Enumerable.Empty<Tuple<Unit, NamedPath, string>>()).ToList();
                 if (given.Count == 0) continue;
-                // A method's own variable of that name hides the block's from
-                // it, not from the methods it calls on its instance.
-                bool Hides(Unit code) => code.Members().Any(member => member.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase));
-                var use = new Use();
-                foreach (var entry in Hides(call.Member) ? Own(call.Member).Where(each => !Hides(each)) : new[] { call.Member })
-                {
-                    var each = Uses(entry, parameter.Name, walking, out var reached);
-                    back = Math.Min(back, reached);
-                    if (each == null) continue;
-                    use.Writes.AddRange(each.Writes);
-                    use.Reads.AddRange(each.Reads);
-                }
+                var use = Uses(call.Member, _snapshot.InstanceOwner(call.Member), parameter.Name, walking, out var reached);
+                back = Math.Min(back, reached);
+                if (use == null) continue;
                 found.AddRange(given.Select(each => Tuple.Create(each.Item1, each.Item2, use)));
             }
             return found;
@@ -597,15 +588,12 @@ namespace Cts.Analysis
             internal bool Conditional;
         }
 
-        // What callee does with its VAR_IN_OUT parameter, in its own code
-        // and in the callees it hands the parameter on to; of a block's
-        // methods and actions, those its code calls: one called through an
-        // instance runs in the task of that call.
-        Use Uses(Unit callee, string parameter) => Uses(callee, parameter, new List<string>(), out _);
-
-        // Callee and the methods and actions of its block it calls on its
-        // own instance, however deep, that name the parameter as it does.
-        List<Unit> Code(Unit callee, string parameter) => new[] { callee }.Concat(Own(callee).Where(next => Sees(next, callee, parameter))).ToList();
+        // What callee does with the VAR_IN_OUT parameter of *owner* (callee
+        // itself, or the block of a method called through an instance), in
+        // its own code and in the callees it hands the parameter on to; of a
+        // block's methods and actions, those its code calls: one called
+        // through an instance runs in the task of that call.
+        Use Uses(Unit callee, Unit owner, string parameter) => Uses(callee, owner, parameter, new List<string>(), out _);
 
         // The methods and actions of its block the code calls on its own
         // instance, however deep.
@@ -625,37 +613,40 @@ namespace Cts.Analysis
                 }
         }
 
-        // Whether the code names by *parameter* what callee does: callee
-        // itself, and for a variable of a block the block and its methods
-        // and actions with no variable of their own of that name.
-        bool Sees(Unit code, Unit callee, string parameter)
+        // Whether the path in the code names *owner*'s variable *parameter*:
+        // in the owner's own code by its name, where THIS^ in a method names
+        // its block's instead; in a method or action of the block THIS^.x,
+        // or x where it declares no x of its own.
+        bool Names(Unit code, Unit owner, NamedPath path, string parameter)
         {
-            if (code == callee) return true;
-            bool Declares(Unit unit) => unit.Members().Any(member => member.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase));
-            var block = callee.Kind == Kinds.FunctionBlock ? callee : _snapshot.InstanceOwner(callee);
-            if (block?.Kind != Kinds.FunctionBlock || callee != block && Declares(callee)) return false;
-            return code == block || _snapshot.InstanceOwner(code) == block && !Declares(code);
+            if (!path.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase)) return false;
+            if (code == owner) return !path.Self || _snapshot.InstanceOwner(code) == null;
+            return _snapshot.InstanceOwner(code) == owner && (path.Self || !code.Members().Any(member => member.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase)));
         }
 
-        // The same, *walking* the callees asked about on the way here. A
-        // callee that hands the parameter back to one of them adds nothing
-        // more there; *back* is how far up the walk that reached (its count
-        // when it reached none), and a use that leans on an unfinished one
-        // above is not kept: asked first, it would miss what that one does.
-        Use Uses(Unit callee, string parameter, List<string> walking, out int back)
+        // The same, *walking* the callees asked about on the way here: what
+        // the code of callee and, for a block's variable, of the methods and
+        // actions of the block it calls on its own instance, however deep,
+        // does with *owner*'s variable. A callee that hands the parameter
+        // back to one of them adds nothing more there; *back* is how far up
+        // the walk that reached (its count when it reached none), and a use
+        // that leans on an unfinished one above is not kept: asked first, it
+        // would miss what that one does.
+        Use Uses(Unit callee, Unit owner, string parameter, List<string> walking, out int back)
         {
-            var key = callee.Id + "\n" + parameter;
+            var key = callee.Id + "\n" + owner.Id + "\n" + parameter;
             back = walking.Count;
             if (_uses.TryGetValue(key, out var known)) return known;
             var at = walking.IndexOf(key);
             if (at >= 0) { back = at; return null; }
             walking.Add(key);
             var use = new Use();
-            foreach (var unit in Code(callee, parameter).Where(each => !each.Body.IsEmpty))
+            var code = owner.Kind == Kinds.FunctionBlock ? new[] { callee }.Concat(Own(callee)) : new[] { callee };
+            foreach (var unit in code.Where(each => !each.Body.IsEmpty))
             {
                 var text = unit.Body.Text;
                 var handed = _graph.InOut(unit).ToList();
-                foreach (var path in Variables(text).Where(each => each.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase)))
+                foreach (var path in Variables(text).Where(each => Names(unit, owner, each, parameter)))
                 {
                     var below = Below(text, path, 1);
                     var argument = handed.FirstOrDefault(each => each.Start == path.Start && each.End == path.Selectors);
@@ -666,7 +657,7 @@ namespace Cts.Analysis
                         else use.Reads.Add(below);
                         continue;
                     }
-                    var further = Uses(argument.Callee, argument.Parameter, walking, out var reached);
+                    var further = Uses(argument.Callee, argument.Callee, argument.Parameter, walking, out var reached);
                     back = Math.Min(back, reached);
                     if (further == null) continue;
                     var guarded = Conditional(unit, unit.Body.At(path.Start));
@@ -680,7 +671,7 @@ namespace Cts.Analysis
                     var bound = Bound(unit, call, walking, out var reached);
                     back = Math.Min(back, reached);
                     var guarded = Conditional(unit, call.Start);
-                    foreach (var each in bound.Where(each => each.Item2.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase) && Sees(each.Item1, callee, parameter)))
+                    foreach (var each in bound.Where(each => Names(each.Item1, owner, each.Item2, parameter)))
                     {
                         var below = Below(each.Item1.Body.Text, each.Item2, 1);
                         use.Writes.AddRange(each.Item3.Writes.Select(write => new Store { Part = below + write.Part, Literal = write.Literal, Conditional = guarded || write.Conditional }));

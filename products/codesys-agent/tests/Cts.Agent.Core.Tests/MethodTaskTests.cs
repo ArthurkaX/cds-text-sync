@@ -157,5 +157,47 @@ namespace Cts.Agent.Tests
             show["Slow.st"] = show["Slow.st"].Replace("GVL.nSum := Fast.fb.Sum();", "");
             Assert.Empty(Find(show, "CTS0103"));
         }
+
+        [Fact]
+        public void A_method_that_declares_its_own_variable_of_the_var_in_outs_name_reaches_the_blocks_through_this()
+        {
+            // Called through an instance, THIS^.aBuf is the block's; aBuf the method's own.
+            var own = Fill.Replace("METHOD Clear\n", "METHOD Clear\nVAR\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n").Replace("aBuf[0] := 0;", "aBuf[0] := 2;\nTHIS^.aBuf[0] := 0;");
+            var files = Files("    fb : FB_Fill;\n", "fb(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n", "Fast.fb.Clear();\n", ("FB_Fill.st", own));
+            Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find(files)));
+            files["FB_Fill.st"] = own.Replace("THIS^.aBuf[0] := 0;\n", "");
+            Assert.Empty(Find(files));
+            // Called by the block's own code, in the task that runs the block.
+            files = Files("    fb : FB_Fill;\n", "fb(aBuf := GVL.aBuf);\n", "GVL.aBuf[0] := 1;\n", ("FB_Fill.st", own.Replace("// --- implementation ---\nEND_FUNCTION_BLOCK", "// --- implementation ---\nClear();\nEND_FUNCTION_BLOCK")));
+            Assert.Contains("'TaskFast' (Fast) and 'TaskSlow' (Slow)", Assert.Single(Find(files)));
+            files["FB_Fill.st"] = files["FB_Fill.st"].Replace("THIS^.aBuf[0] := 0;\n", "");
+            Assert.Empty(Find(files));
+            // Read so by another task, a structure the caller writes is torn.
+            var sum = Show.Replace("METHOD Sum : INT\n", "METHOD Sum : INT\nVAR\n    st : ST_Pos;\nEND_VAR\n").Replace("Sum := st.x + st.y;", "Sum := THIS^.st.x + THIS^.st.y;");
+            var show = Files("    fb : FB_Show;\n", "fb(st := GVL.stPos);\nGVL.stPos.x := GVL.stPos.x + 1;\nGVL.stPos.y := GVL.stPos.y + 1;\n", "GVL.nSum := Fast.fb.Sum();\n", ("FB_Show.st", sum), Position, Sums);
+            Assert.Contains("read by 'TaskSlow'", Assert.Single(Find(show, "CTS0103")));
+            show["FB_Show.st"] = sum.Replace("THIS^.st", "st");
+            Assert.Empty(Find(show, "CTS0103"));
+        }
+
+        [Fact]
+        public void A_method_whose_own_var_in_out_has_the_blocks_name_hands_this_on_to_the_block()
+        {
+            // THIS^.aBuf is what the instance was given, aBuf what the method call hands.
+            var put = ("FB_Fill.st", Fill + "\n\nMETHOD Put\nVAR_IN_OUT\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\nTHIS^.aBuf[0] := 0;\nEND_METHOD\n");
+            const string fast = "fb(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\nGVL.aOther[0] := 1;\n";
+            var files = Files("    fb : FB_Fill;\n", fast, "Fast.fb.Put(aBuf := GVL.aOther);\n", put);
+            Assert.StartsWith("'GVL.aBuf' is written by 2 tasks", Assert.Single(Find(files)));
+            files["FB_Fill.st"] = put.Item2.Replace("THIS^.aBuf[0] := 0;", "aBuf[0] := 0;");
+            Assert.StartsWith("'GVL.aOther' is written by 2 tasks", Assert.Single(Find(files)));
+            // Read so by another task, a structure the caller writes is torn.
+            var sum = Show + "\n\nMETHOD Peek : INT\nVAR_IN_OUT\n    st : ST_Pos;\nEND_VAR\n// --- implementation ---\nPeek := THIS^.st.x + THIS^.st.y;\nEND_METHOD\n";
+            var sums = ("GVL.st", "VAR_GLOBAL\n    stPos : ST_Pos;\n    stOther : ST_Pos;\n    nSum : INT;\nEND_VAR\n");
+            const string writes = "fb(st := GVL.stPos);\nGVL.stPos.x := GVL.stPos.x + 1;\nGVL.stPos.y := GVL.stPos.y + 1;\nGVL.stOther.x := 1;\nGVL.stOther.y := 1;\n";
+            var show = Files("    fb : FB_Show;\n", writes, "GVL.nSum := Fast.fb.Peek(st := GVL.stOther);\n", ("FB_Show.st", sum), Position, sums);
+            Assert.Contains("'GVL.stPos'", Assert.Single(Find(show, "CTS0103")));
+            show["FB_Show.st"] = sum.Replace("Peek := THIS^.st.x + THIS^.st.y;", "Peek := st.x + st.y;");
+            Assert.Contains("'GVL.stOther'", Assert.Single(Find(show, "CTS0103")));
+        }
     }
 }
