@@ -307,6 +307,44 @@ namespace Cts.Agent.Tests
             Assert.Contains("M_Toggle", Convert.ToString(missed["error"]));
         }
 
+        // The text puts a member with settings of its own (its access rights)
+        // into a folder below its POU, or takes it out: its settings file goes
+        // along, FB_Valve.M_Toggle.xml becoming FB_Valve.Service.M_Toggle.xml
+        // as export names it there (an accessor's with its property's), so
+        // compare finds nothing after.  The dry run names the move first.
+        [Theory]
+        [InlineData("METHOD M_Toggle", "M_Toggle", false)]
+        [InlineData("METHOD M_Toggle", "M_Toggle", true)]
+        [InlineData("PROPERTY P_Open", "Get", false)]
+        public void ImportMovesTheSettingsFileOfAMemberTheTextPutsIntoAnotherFolderBelowItsPou(string declaration, string withRights, bool outOfIt)
+        {
+            var ide = FixtureIde();
+            var member = declaration.Split(' ')[1];
+            ide.SetAccess(ide.GuidOf(withRights), "Everyone");
+            if (outOfIt) ide.Move(ide.GuidOf(member), ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve")));
+            ExportFrom(ide);
+            var names = string.Join(".", withRights == member ? new[] { member } : new[] { member, withRights });
+            var inside = "FB_Valve.Service." + names + ".xml";
+            var outside = "FB_Valve." + names + ".xml";
+            var from = outOfIt ? inside : outside;
+            var to = outOfIt ? outside : inside;
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, from)), from);
+            var text = Path.Combine(ValveDirectory, "FB_Valve.st");
+            const string pragma = "(* cds-text-sync: Folder=\"Service\" *)\n";
+            File.WriteAllText(text, outOfIt ? File.ReadAllText(text).Replace(pragma, "") : File.ReadAllText(text).Replace(declaration, pragma + declaration));
+            var dry = RunOn(ide, "import", "--dry-run");
+            var move = Assert.Single(((System.Collections.IEnumerable)dry["moved_settings"]).Cast<IDictionary<string, object>>());
+            Assert.Equal("PLC_Stabur/Plc Logic/Application/" + from, move["from"]);
+            Assert.Equal("PLC_Stabur/Plc Logic/Application/" + to, move["to"]);
+            Assert.Contains(ImportCommand.Build(dry).Details, line => line.Contains(from + " -> PLC_Stabur/Plc Logic/Application/" + to, StringComparison.Ordinal));
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, from)), from);
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.False(File.Exists(Path.Combine(ValveDirectory, from)), from);
+            Assert.Contains(">Everyone<", File.ReadAllText(Path.Combine(ValveDirectory, to)));
+            AssertInStep(ide);
+        }
+
         string ValveDirectory => Path.Combine(ViewFolder.Of(_root), "PLC_Stabur", "Plc Logic", "Application");
 
         static SnapshotIde FixtureIde() => new SnapshotIde(Path.Combine(Fixture, "snapshot.xml"));
@@ -396,6 +434,8 @@ namespace Cts.Agent.Tests
             internal string GuidOf(string name) => Meta(Entries.Single(entry => Meta(entry, "Name") == name), "Guid");
 
             internal bool Has(string guid) => Entry(guid) != null;
+
+            internal void SetAccess(string guid, string group) => ImportCommandTests.SetAccess(Entry(guid), group);
 
             internal string AddFolder(string name, string guid, string parentGuid)
             {

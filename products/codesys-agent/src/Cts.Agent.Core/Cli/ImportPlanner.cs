@@ -46,8 +46,10 @@ namespace Cts.Cli
                 var stop = Check();
                 if (stop != null) return stop;
                 Collect();
-                return PlanTextLists() ?? PlanNatives() ?? PlanAdded() ?? PlanIdeNew() ?? PlanModified() ?? PlanIdeEdits() ?? PlanForced()
+                stop = PlanTextLists() ?? PlanNatives() ?? PlanAdded() ?? PlanIdeNew() ?? PlanModified() ?? PlanIdeEdits() ?? PlanForced()
                     ?? ReadNativeMeta();
+                if (stop == null) PlanSettingsMoves();
+                return stop;
             }
 
             internal IDictionary<string, object> DryRunAnswer()
@@ -67,6 +69,7 @@ namespace Cts.Cli
                         { "from", rename.DeletedRecord.Path }, { "to", rename.Item.File },
                         { "objects", 1 + _work.Renames.Count(member => member.WithParent && member.Item.Key.StartsWith(rename.Item.Key + "/", StringComparison.OrdinalIgnoreCase)) },
                     }).ToList();
+                if (_work.SettingsMoves.Count > 0) _work.Data["moved_settings"] = _work.SettingsMoves.Select(move => (object)new Dictionary<string, object> { { "from", move.From }, { "to", move.To } }).ToList();
                 return _work.Data;
             }
 
@@ -372,7 +375,7 @@ namespace Cts.Cli
                     .OrderBy(pair => pair.Item?.Path.Length ?? int.MaxValue).ToList();
                 if (_work.AddedItems.Any(pair => pair.Item == null)) return Refused(_call, _work.Data, "cannot parse a new .st object");
                 _work.Created = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                _work.CreatedAccessorNames = new List<string>();
+                _work.CreatedAccessors = new List<(string Name, string Path)>();
                 _work.Writes = new List<TextWrite>();
                 _work.Updated = new List<string>();
                 _work.ForcedDeletes = new List<string>();

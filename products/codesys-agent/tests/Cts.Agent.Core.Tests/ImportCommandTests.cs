@@ -3196,6 +3196,49 @@ namespace Cts.Agent.Tests
             Assert.DoesNotContain("METHOD", File.ReadAllText(beside));
         }
 
+        // Access rights copied from another kind's settings file (a GVL's
+        // Modify right onto a method): the IDE takes them under the ids of its
+        // own kind, so they stay unapplied, and the answer names the ids the
+        // IDE replaced and says that rights are per object kind.
+        [Fact]
+        public void Import_names_the_right_ids_the_IDE_replaced_in_access_rights_copied_from_another_object_kind()
+        {
+            const string gvlModify = "56f7c75b-4922-4763-9318-4fc3e546a74d", methodModify = "7a62cda8-f58d-4e0e-a1f7-d11bc1cc06b0";
+            var beside = ExportWithAccess("Everyone", "M_Toggle");
+            var copied = XElement.Parse(File.ReadAllText(beside), LoadOptions.PreserveWhitespace);
+            SetModifyRight(copied, gvlModify);
+            File.WriteAllText(beside, copied.ToString(SaveOptions.DisableFormatting));
+            var ide = EntryOf(XDocument.Load(Path.Combine(_root, "access-Everyone.xml"), LoadOptions.PreserveWhitespace), "M_Toggle");
+            var guid = NativeValue(File.ReadAllText(beside), "Guid");
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(new[] { "PLC_Stabur", "Plc Logic", "Application", "FB_Valve", "M_Toggle" }, beside);
+                if (method == "objects.export") return EntryReply(ide, guid);
+                if (method == "objects.setproperties") { SetModifyRight(ide, methodModify); return new Dictionary<string, object>(); }
+                if (method == "project.export") return SnapshotReply(args, ide.ToString());
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            var miss = ((IEnumerable<object>)result["unapplied_objects"]).Cast<IDictionary<string, object>>().SingleOrDefault();
+            Assert.True(miss != null, Json.Pretty(result));
+            var error = Convert.ToString(miss["error"]);
+            Assert.Contains(AccessProperty, error);
+            Assert.Contains("Modify " + gvlModify + " as " + methodModify, error);
+            Assert.Contains("per object kind", error);
+        }
+
+        // *entry*'s access rights: Everyone may Modify, under the right id *right*, as CODESYS writes them.
+        static void SetModifyRight(XElement entry, string right)
+        {
+            SetAccess(entry, null);
+            entry.Elements().First(element => (string)element.Attribute("Name") == "MetaObject").Elements().First(element => (string)element.Attribute("Name") == "Properties")
+                .Add(XElement.Parse("<Entry><Key><Single Type=\"System.Guid\">" + AccessProperty + "</Single></Key><Value><Single Type=\"{" + AccessProperty + "}\" Method=\"IArchivable\">"
+                    + "<Dictionary2 Name=\"VerbToPermissionId\"><Entry><Key><Single Type=\"string\">Modify</Single></Key><Value><Single Type=\"System.Guid\">" + right + "</Single></Value></Entry></Dictionary2>"
+                    + "<Single Name=\"Acl\" Type=\"{19c1c34b-6bfc-4383-8eb0-fa3b6d274388}\" Method=\"IArchivable\"><Dictionary2 Name=\"GroupNameHints\"><Entry><Key><Single Type=\"System.Guid\">24a8c12c-9472-4b2c-94c9-89cc05e4eac4</Single></Key>"
+                    + "<Value><Single Type=\"string\">Everyone</Single></Value></Entry></Dictionary2><Dictionary2 Name=\"AclEntries\"><Entry><Key><Single Type=\"System.Guid\">24a8c12c-9472-4b2c-94c9-89cc05e4eac4</Single></Key>"
+                    + "<Value><Single Type=\"{b7f5d57c-9feb-4ddf-991d-1076f52ec9a8}\" Method=\"IArchivable\"><Dictionary2 Name=\"Permissions\"><Entry><Key><Single Type=\"System.Guid\">" + right + "</Single></Key>"
+                    + "<Value><Single Type=\"bool\">True</Single></Value></Entry></Dictionary2></Single></Value></Entry></Dictionary2></Single></Single></Value></Entry>"));
+        }
+
         // Both sides gave the same group's name another value: a conflict, nothing written.
         [Fact]
         public void Access_rights_both_sides_changed_are_a_conflict()
@@ -4439,7 +4482,8 @@ namespace Cts.Agent.Tests
         }
 
         // import --force gives back a property the IDE lost: the property is
-        // made with its accessors, which are not made a second time.
+        // made with its accessors, which are not made a second time, and the
+        // answer names each object it made with its file, the accessors too.
         [Fact]
         public void ImportForceRecreatesAPropertyTheIdeDeletedWithItsAccessors()
         {
@@ -4472,6 +4516,9 @@ namespace Cts.Agent.Tests
             Assert.Equal("property", create["kind"]);
             Assert.Equal(new[] { "Get", "Set" }, ((IDictionary<string, string>)create["accessors"]).Keys.OrderBy(key => key));
             Assert.Equal(new[] { "get-guid", "property-guid", "set-guid" }, current.Keys.OrderBy(key => key));
+            var made = ((IEnumerable<object>)result["created_objects"]).Cast<IDictionary<string, object>>().ToList();
+            Assert.Equal(new[] { "Get", "P_Open", "Set" }, made.Select(item => Convert.ToString(item["name"])).OrderBy(name => name, StringComparer.Ordinal));
+            Assert.All(made, item => Assert.Equal("PLC_Stabur/Plc Logic/Application/FB_Valve.st", item.TryGetValue("path", out var path) ? path : null));
         }
 
         string SnapshotWithout(string name, string parentGuid)

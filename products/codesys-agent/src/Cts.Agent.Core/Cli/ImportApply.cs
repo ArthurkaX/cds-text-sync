@@ -330,7 +330,7 @@ namespace Cts.Cli
                 if (reply.TryGetValue("accessors", out var rawAccessors) && Items(rawAccessors) is var accessors && accessors.Any())
                     foreach (var accessor in accessors)
                     {
-                        _work.CreatedAccessorNames.Add(Convert.ToString(accessor["name"]));
+                        _work.CreatedAccessors.Add((Convert.ToString(accessor["name"]), item.File));
                         var accessorView = _work.Parsed.Objects.FirstOrDefault(candidate => candidate.Path.Length == item.Path.Length + 1
                             && candidate.Path.Take(item.Path.Length).SequenceEqual(item.Path, StringComparer.OrdinalIgnoreCase)
                             && string.Equals(candidate.Path.Last(), Convert.ToString(accessor["name"]), StringComparison.OrdinalIgnoreCase));
@@ -572,7 +572,11 @@ namespace Cts.Cli
                 // A folder the import made gets its file as export writes it, so the next export adds none;
                 // a file already there (a renamed folder's) still names the old folder's guid and name.
                 var newFolders = _work.CreatedFolders.Select(key => new IdeFile { Guid = _work.Created[key], Path = FolderFile(key) ?? key + "/.cds-object.xml" }).ToList();
-                var toDisk = WriteIdeFiles(_call, _work.View, _work.Stamps, landedFiles.Concat(ideNativeFiles).Concat(newFolders).Concat(_memberFolders).ToList());
+                // A member the text moved to another folder below its POU takes its settings file
+                // along: the old one goes, also when the disk changed it, and the IDE's lands at its new name.
+                var movedSettings = _work.SettingsMoves.Where(move => !unappliedGuids.Contains(move.Guid))
+                    .SelectMany(move => new[] { new IdeFile { Path = move.From, Settings = true }, new IdeFile { Guid = move.Guid, Path = move.To, Settings = true } });
+                var toDisk = WriteIdeFiles(_call, _work.View, _work.Stamps, movedSettings.Concat(landedFiles).Concat(ideNativeFiles).Concat(newFolders).Concat(_memberFolders).ToList());
                 foreach (var path in _work.IdeNewTextFiles)
                 {
                     var full = Path.Combine(_work.View, path.Replace('/', Path.DirectorySeparatorChar));
@@ -627,7 +631,7 @@ namespace Cts.Cli
                 var takesOver = _work.OtherProject != null && _work.Conflicts.Count == 0 && unappliedGuids.Count == 0;
                 var baseName = CarryBase(_work.Folder, _work.View, carriedFiles, takesOver, _work.Stamps);
                 if (takesOver) SyncBase.SaveProject(_work.Folder, _call.Hello.ProjectPath);
-                var output = BuildPayload(_call, _work.Data, _work.AddedItems, _work.CreatedAccessorNames, _work.CreatedFolders, _work.Updated, _work.Deleted,
+                var output = BuildPayload(_call, _work.Data, _work.AddedItems, _work.CreatedAccessors, _work.CreatedFolders, _work.Updated, _work.Deleted,
                     _work.ForcedDeletedNames, _work.ForcedCreateItems, _work.ForcedCreated, _work.FolderDeletes, _work.Renames, _settings, _readBack,
                     _work.ForceRecords, baseName);
                 output["syncing"] = _work.Syncing;

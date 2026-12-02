@@ -110,6 +110,33 @@ namespace Cts.Cli
                 return null;
             }
 
+            // A member the text puts into another folder below its POU, or out
+            // of one, takes its settings file along, and a property its
+            // accessors': the file beside the POU's under the IDE's folder
+            // (Owner.Member.xml) becomes the one export writes under the text's
+            // (Owner.Folder.Member.xml).
+            void PlanSettingsMoves()
+            {
+                _work.SettingsMoves = new List<(string Guid, string From, string To)>();
+                foreach (var write in _work.Writes.Where(write => IsStMember(write.Item.Kind) && !write.Item.IsAccessor))
+                {
+                    var ide = At(_work.IdeObjects, write.Item.Key);
+                    if (ide == null || string.Equals(ide.Folder, write.Item.Folder, StringComparison.Ordinal)) continue;
+                    var stem = Path.ChangeExtension(write.Item.File, null).Replace('\\', '/');
+                    foreach (var member in _work.IdeObjects.Where(item => string.Equals(item.Key, ide.Key, StringComparison.OrdinalIgnoreCase)
+                        || item.Key.StartsWith(ide.Key + "/", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var below = member.Path.Skip(ide.Path.Length - 1).ToList();
+                        var from = ProjectModel.BesideOwner(stem, FolderNames(ide.Folder).Concat(below));
+                        var to = ProjectModel.BesideOwner(stem, FolderNames(write.Item.Folder).Concat(below));
+                        if (File.Exists(ViewFile(from)) && !File.Exists(ViewFile(to)) && _work.IdeByPath.TryGetValue(member.Key, out var guid))
+                            _work.SettingsMoves.Add((guid, from, to));
+                    }
+                }
+            }
+
+            static IEnumerable<string> FolderNames(string folder) => folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+
             // The file at *path* as the IDE renders it, "" for none.
             string IdeText(string path) => _work.IdeFiles != null && _work.IdeFiles.TryGetValue(path, out var bytes)
                 ? new System.Text.UTF8Encoding(false).GetString(bytes).TrimStart('﻿') : "";

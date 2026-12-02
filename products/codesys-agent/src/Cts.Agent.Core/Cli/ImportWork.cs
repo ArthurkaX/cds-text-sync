@@ -30,7 +30,9 @@ namespace Cts.Cli
             internal List<CompareRecord> NativeDeletes, NativeGone, NativeImports, NativeReplaces, NativeIdeTaken;
             internal List<TextListPlan> CsvPlans;
             internal List<AddedText> AddedItems;
-            internal List<string> CreatedAccessorNames, Updated, ForcedDeletes, ForcedDeletedNames, CreatedFolders, ForcedCreated, CsvGone, Merged, IdeNewTextFiles;
+            // The accessors a property's create made, each with its property's file.
+            internal List<(string Name, string Path)> CreatedAccessors;
+            internal List<string> Updated, ForcedDeletes, ForcedDeletedNames, CreatedFolders, ForcedCreated, CsvGone, Merged, IdeNewTextFiles;
             internal List<StViewObject> ForcedCreateItems, IdeNewTextObjects;
             internal List<TextWrite> Writes;
             internal List<MergeFileEdit> MergeFiles, IdeToDisk;
@@ -48,6 +50,8 @@ namespace Cts.Cli
             // The .xml files that hold a text object's settings, each with that object's key, and the settings to carry.
             internal Dictionary<string, string> SettingsFiles;
             internal List<SettingsWrite> SettingsWrites;
+            // The settings files of members the text puts into another folder below their POU: each object's guid, the file and its name there.
+            internal List<(string Guid, string From, string To)> SettingsMoves;
         }
 
         // A text object's settings .xml to carry into the IDE: its properties set

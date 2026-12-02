@@ -84,7 +84,7 @@ namespace Cts.Cli
                     {
                         TakePragmaBuild(disk, now);
                         var left = SettingsChanges(disk, now);
-                        if (left.Count > 0) problem = "the IDE did not take the properties " + string.Join(", ", left);
+                        if (left.Count > 0) problem = "the IDE did not take the properties " + string.Join(", ", left) + ReplacedRights(disk, now, left);
                     }
                     if (problem == null)
                     {
@@ -135,6 +135,31 @@ namespace Cts.Cli
                         || !SameXml(mine[key].ToString(SaveOptions.DisableFormatting), held[key].ToString(SaveOptions.DisableFormatting))))
                 .OrderBy(key => key, StringComparer.Ordinal).ToList();
         }
+
+        // Why the IDE holds the properties *left* otherwise than the file
+        // *disk*: it gave a verb of the access rights another right id.  Each
+        // object kind has ids of its own (a GVL's Modify is not a method's),
+        // and rights copied from another kind's file go in under this kind's.
+        // "" for none.
+        static string ReplacedRights(XElement disk, XElement ide, ICollection<string> left)
+        {
+            var mine = SettingsProperties(disk);
+            var held = SettingsProperties(ide);
+            var replaced = left.Where(key => mine.ContainsKey(key) && held.ContainsKey(key)).SelectMany(key =>
+            {
+                var ids = RightIds(held[key]);
+                return RightIds(mine[key]).Where(pair => ids.TryGetValue(pair.Key, out var id) && !string.Equals(id, pair.Value, StringComparison.OrdinalIgnoreCase))
+                    .Select(pair => pair.Key + " " + pair.Value + " as " + ids[pair.Key]);
+            }).ToList();
+            return replaced.Count == 0 ? "" : ": it took the access rights under its own right ids, " + string.Join(", ", replaced)
+                + "; a right's id is per object kind, so rights copied from another kind's settings file name ids this object lacks: put the IDE's ids in the file in place of those";
+        }
+
+        // The right id an access rights property gives each verb (Modify, View, ...).
+        static Dictionary<string, string> RightIds(XElement property) =>
+            property.Descendants().Where(element => element.Name.LocalName == "Dictionary2" && (string)element.Attribute("Name") == "VerbToPermissionId")
+                .SelectMany(verbs => verbs.Elements()).Select(entry => entry.Elements().Select(part => part.Value.Trim()).ToList()).Where(parts => parts.Count == 2)
+                .GroupBy(parts => parts[0], StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First()[1], StringComparer.Ordinal);
 
         static Dictionary<string, XElement> SettingsProperties(XElement entry) =>
             (TextSettings.Child(TextSettings.Child(entry, "MetaObject"), "Properties")?.Elements() ?? Enumerable.Empty<XElement>())

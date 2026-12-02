@@ -40,6 +40,8 @@ namespace Cts.Cli
                             answer.Detail(category == "ide_changed" ? ComparePlanner.IdeChangedLine(item) : category + " " + item["name"] + " " + item["path"]);
                 foreach (var rename in renames) answer.Detail("renamed " + rename["from"] + " -> " + rename["to"] + ": the object keeps its GUID");
                 foreach (var name in Values(data, "would_delete")) answer.Detail("would delete " + name + " in the IDE");
+                foreach (var move in Items(data.TryGetValue("moved_settings", out var rawMoves) ? rawMoves : null))
+                    answer.Detail("would move " + move["from"] + " -> " + move["to"] + ": the settings follow their object to the folder its Folder pragma names");
                 if (objects != null && objects.TryGetValue("ide_changed", out var changed) && Items(changed) is var ideRows && ideRows.Any())
                     answer.Detail(ComparePlanner.IdeChangedNext(ideRows));
                 return answer;
@@ -273,7 +275,7 @@ namespace Cts.Cli
         }
 
         static IDictionary<string, object> BuildPayload(CliCall call, IDictionary<string, object> data,
-            IList<AddedText> addedItems, IList<string> createdAccessorNames,
+            IList<AddedText> addedItems, IList<(string Name, string Path)> createdAccessors,
             IList<string> createdFolders, IList<string> updated, IList<CompareRecord> deleted,
             IList<string> forcedDeletedNames, IList<StViewObject> forcedCreateItems, IList<string> forcedCreated,
             IList<string> folderDeletes, IList<RenameText> renames,
@@ -282,12 +284,12 @@ namespace Cts.Cli
         {
             var output = new Dictionary<string, object>
             {
-                { "created_text_objects", addedItems.Select(pair => pair.Record.Name).Concat(createdAccessorNames).Concat(forcedCreated).ToList() }, { "created_native_objects", createdFolders.Select(Path.GetFileName).ToList() },
+                { "created_text_objects", addedItems.Select(pair => pair.Record.Name).Concat(createdAccessors.Select(accessor => accessor.Name)).Concat(forcedCreated).ToList() }, { "created_native_objects", createdFolders.Select(Path.GetFileName).ToList() },
                 { "updated_text_objects", updated },
                 { "updated_field_objects", new List<string>() }, { "updated_native_objects", new List<string>() },
                 { "created_objects", addedItems.Select(pair => (object)new Dictionary<string, object> { { "name", pair.Record.Name }, { "path", pair.Record.Path } })
                     .Concat(forcedCreateItems.Select(item => (object)new Dictionary<string, object> { { "name", item.Path.Last() }, { "path", item.File } }))
-                    .Concat(createdAccessorNames.Select(name => (object)new Dictionary<string, object> { { "name", name } }))
+                    .Concat(createdAccessors.Select(accessor => (object)new Dictionary<string, object> { { "name", accessor.Name }, { "path", accessor.Path } }))
                     .Concat(createdFolders.Select(key => (object)new Dictionary<string, object> { { "name", Path.GetFileName(key) }, { "path", key } })).ToList() },
                 { "deleted_objects", deleted.Select(item => item.Name).Concat(forcedDeletedNames).Concat(folderDeletes.Select(Path.GetFileName)).ToList() },
                 { "renamed_objects", renames.Where(rename => !rename.WithParent).Select(rename => rename.Item.Key).ToList() }, { "settings", settings },
