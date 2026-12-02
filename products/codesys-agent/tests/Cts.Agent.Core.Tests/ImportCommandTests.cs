@@ -2566,6 +2566,218 @@ namespace Cts.Agent.Tests
             if (!ideHasTheFolder) Assert.Contains("FB_Valve.Service members.xml", GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base"));
         }
 
+        // A member still in a file of its own, the old layout (FB_Valve.M_Toggle.st),
+        // has its folder's file beside its POU's file, as export writes it, not
+        // beside the member's.
+        [Fact]
+        public void ImportPutsTheFolderOfAMemberInAFileOfItsOwnBesideItsPou()
+        {
+            var view = ViewFolder.Of(_root);
+            var directory = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application");
+            var valve = Path.Combine(directory, "FB_Valve.st");
+            var method = "METHOD M_Toggle : BOOL\n// --- implementation ---\nxOpen := NOT xOpen;\nM_Toggle := xOpen;\nEND_METHOD";
+            var text = File.ReadAllText(valve).Replace("\n" + method + "\n", "\n");
+            Assert.DoesNotContain("METHOD M_Toggle", text);
+            File.WriteAllText(valve, text);
+            var member = Path.Combine(directory, "FB_Valve.M_Toggle.st");
+            File.WriteAllText(member, "(* cds-text-sync: Folder=\"Service members\" *)\n" + method.Replace("M_Toggle := xOpen;", "M_Toggle := xOpen; // disk edit") + "\n");
+            var toggle = StViewReader.Read(view).Objects.Single(item => item.Path.Last() == "M_Toggle");
+            Assert.Equal("PLC_Stabur/Plc Logic/Application/FB_Valve.M_Toggle.st", toggle.File);
+            Assert.Equal("Service members", toggle.Folder);
+            var tree = ViewTree(view);
+            var folderGuid = "f0000000-0000-0000-0000-000000000001";
+            var calls = new List<string>();
+            var result = ImportMemberFolders(tree, toggle, calls, new[] { ("Service members", folderGuid) }, FolderEntry(view, folderGuid, "Service members", GuidOf(tree, "FB_Valve")));
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Single(calls, call => IsFolderCreation(call, "Service members"));
+            Assert.True(File.Exists(Path.Combine(directory, "FB_Valve.Service members.xml")), string.Join(", ", Directory.GetFiles(directory).Select(Path.GetFileName)));
+            Assert.False(File.Exists(Path.Combine(directory, "FB_Valve.M_Toggle.Service members.xml")));
+            var baseFiles = GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base");
+            Assert.Contains("Application/FB_Valve.Service members.xml", baseFiles);
+            Assert.DoesNotContain("FB_Valve.M_Toggle.Service members.xml", baseFiles);
+        }
+
+        // A member nested two folders deep by its pragma alone: each folder made
+        // once, the inner below the outer, each with its file beside the POU's.
+        [Fact]
+        public void ImportGivesEachNestedFolderOfAMemberItsFileBesideItsPou()
+        {
+            var view = ViewFolder.Of(_root);
+            var directory = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application");
+            var valve = Path.Combine(directory, "FB_Valve.st");
+            File.WriteAllText(valve, File.ReadAllText(valve)
+                .Replace("METHOD M_Toggle : BOOL", "(* cds-text-sync: Folder=\"Service/Old\" *)\nMETHOD M_Toggle : BOOL")
+                .Replace("M_Toggle := xOpen;", "M_Toggle := xOpen; // disk edit"));
+            var toggle = StViewReader.Read(view).Objects.Single(item => item.Path.Last() == "M_Toggle");
+            var tree = ViewTree(view);
+            var serviceGuid = "f0000000-0000-0000-0000-000000000001";
+            var oldGuid = "f0000000-0000-0000-0000-000000000002";
+            var calls = new List<string>();
+            var result = ImportMemberFolders(tree, toggle, calls, new[] { ("Service", serviceGuid), ("Old", oldGuid) },
+                FolderEntry(view, serviceGuid, "Service", GuidOf(tree, "FB_Valve")), FolderEntry(view, oldGuid, "Old", serviceGuid));
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Single(calls, call => IsFolderCreation(call, "Service"));
+            Assert.Single(calls, call => IsFolderCreation(call, "Old") && call.Contains(" parent_guid=" + serviceGuid, StringComparison.Ordinal));
+            Assert.Single(calls, call => call.StartsWith("objects.move ", StringComparison.Ordinal) && call.Contains(" parent_guid=" + oldGuid, StringComparison.Ordinal));
+            Assert.Equal(serviceGuid, NativeValue(File.ReadAllText(Path.Combine(directory, "FB_Valve.Service.xml")), "Guid").Trim('{', '}'));
+            Assert.Equal(oldGuid, NativeValue(File.ReadAllText(Path.Combine(directory, "FB_Valve.Service.Old.xml")), "Guid").Trim('{', '}'));
+            var baseFiles = GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base");
+            Assert.Contains("Application/FB_Valve.Service.xml", baseFiles);
+            Assert.Contains("Application/FB_Valve.Service.Old.xml", baseFiles);
+        }
+
+        // A branch whose member went into folders below its POU brings both the
+        // pragma and each folder's file (FB_Valve.Service.Old.xml).  The import
+        // makes each folder the IDE lacks once, below its parent, with the guid
+        // its file names; the disk keeps the branch's files, the base takes those
+        // of the folders made, and neither gains a Name/.cds-object.xml.
+        [Theory]
+        [InlineData("Service members", false)]
+        [InlineData("Service/Old", false)]
+        [InlineData("Service/Old", true)]
+        public void ImportMakesTheFoldersBelowAPouABranchBringsOnceAndKeepsTheirFiles(string folder, bool ideHasTheOuter)
+        {
+            var view = ViewFolder.Of(_root);
+            var directory = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application");
+            var valve = Path.Combine(directory, "FB_Valve.st");
+            File.WriteAllText(valve, File.ReadAllText(valve)
+                .Replace("METHOD M_Toggle : BOOL", "(* cds-text-sync: Folder=\"" + folder + "\" *)\nMETHOD M_Toggle : BOOL")
+                .Replace("M_Toggle := xOpen;", "M_Toggle := xOpen; // disk edit"));
+            var toggle = StViewReader.Read(view).Objects.Single(item => item.Path.Last() == "M_Toggle");
+            var tree = ViewTree(view);
+            var valveGuid = GuidOf(tree, "FB_Valve");
+            var names = folder.Split('/');
+            var folders = names.Select((name, index) => (name, guid: "f0000000-0000-0000-0000-00000000000" + (index + 1))).ToArray();
+            var entries = folders.Select((level, index) => FolderEntry(view, level.guid, level.name, index == 0 ? valveGuid : folders[index - 1].guid)).ToArray();
+            var files = folders.Select((level, index) => "FB_Valve." + string.Join(".", names.Take(index + 1)) + ".xml").ToArray();
+            for (var index = 0; index < files.Length; index++) File.WriteAllText(Path.Combine(directory, files[index]), entries[index]);
+            if (ideHasTheOuter) AddFolder(tree, valveGuid, names[0], folders[0].guid);
+            var calls = new List<string>();
+            var result = ImportMemberFolders(tree, toggle, calls, folders, entries);
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.DoesNotContain(calls, call => call.StartsWith("objects.import ", StringComparison.Ordinal));
+            for (var index = 0; index < folders.Length; index++)
+                Assert.Equal(index == 0 && ideHasTheOuter ? 0 : 1, calls.Count(call => IsFolderCreation(call, folders[index].name)
+                    && call.Contains(" guid=" + folders[index].guid, StringComparison.Ordinal)
+                    && call.Contains(" parent_guid=" + (index == 0 ? valveGuid : folders[index - 1].guid), StringComparison.Ordinal)));
+            Assert.Equal(folders.Length - (ideHasTheOuter ? 1 : 0), calls.Count(call => IsFolderCreation(call)));
+            Assert.Single(calls, call => call.StartsWith("objects.move ", StringComparison.Ordinal) && call.Contains(" parent_guid=" + folders.Last().guid, StringComparison.Ordinal));
+            Assert.All(files, file => Assert.True(File.Exists(Path.Combine(directory, file)), file));
+            Assert.False(Directory.Exists(Path.Combine(directory, "FB_Valve")), "no FB_Valve directory");
+            var baseFiles = GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base");
+            Assert.All(files.Skip(ideHasTheOuter ? 1 : 0), file => Assert.Contains("Application/" + file, baseFiles));
+            Assert.DoesNotContain("Application/FB_Valve/", baseFiles);
+        }
+
+        // A new POU a branch brings with a member in a folder below it and that
+        // folder's file: the folder is made below the POU once the POU is,
+        // with its file's guid, not as a folder named FB_New.Service beside it.
+        [Fact]
+        public void ImportMakesTheFolderOfANewPouBelowItAfterThePou()
+        {
+            var view = ViewFolder.Of(_root);
+            var directory = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application");
+            var tree = ViewTree(view);
+            var folderGuid = "f0000000-0000-0000-0000-000000000001";
+            File.WriteAllText(Path.Combine(directory, "FB_New.st"), "FUNCTION_BLOCK FB_New\nVAR\n\tx : BOOL;\nEND_VAR\nEND_FUNCTION_BLOCK\n\n"
+                + "(* cds-text-sync: Folder=\"Service\" *)\nMETHOD M_Run : BOOL\n// --- implementation ---\nM_Run := x;\nEND_METHOD\n");
+            File.WriteAllText(Path.Combine(directory, "FB_New.Service.xml"), FolderEntry(view, folderGuid, "Service", "f0000000-0000-0000-0000-0000000000aa"));
+            var calls = new List<string>();
+            var texts = new Dictionary<string, Dictionary<string, object>>();
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                calls.Add(method + " " + string.Join(" ", args.Where(pair => pair.Key != "declaration" && pair.Key != "implementation" && pair.Key != "xml")
+                    .OrderBy(pair => pair.Key).Select(pair => pair.Key + "=" + pair.Value)));
+                if (method == "project.tree") return tree;
+                if (method == "project.export" && !args.ContainsKey("guids"))
+                {
+                    File.Copy(Path.Combine(Fixture, "snapshot.xml"), Convert.ToString(args["path"]), true);
+                    return new Dictionary<string, object>();
+                }
+                if (method == "project.export") return SnapshotReply(args, FolderEntry(view, folderGuid, "Service", "f0000000-0000-0000-0000-0000000000aa"));
+                if (method == "objects.create")
+                {
+                    var name = Convert.ToString(args["name"]);
+                    var guid = args.TryGetValue("guid", out var given) ? Convert.ToString(given) : "f0000000-0000-0000-0000-0000000000" + (name == "FB_New" ? "aa" : "bb");
+                    AddFolder(tree, Convert.ToString(args.TryGetValue("parent_guid", out var parent) ? parent : GuidOf(tree, "Application")), name, guid);
+                    return new Dictionary<string, object> { { "guid", guid } };
+                }
+                if (method == "objects.settext") { texts[Convert.ToString(args["guid"])] = new Dictionary<string, object>(args); return new Dictionary<string, object>(); }
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", texts.Values.ToArray() } };
+                if (method == "objects.move") return new Dictionary<string, object>();
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.DoesNotContain(calls, call => call.Contains(" name=FB_New.Service ", StringComparison.Ordinal));
+            var pou = calls.FindIndex(call => call.StartsWith("objects.create ", StringComparison.Ordinal) && call.Contains(" name=FB_New ", StringComparison.Ordinal));
+            var folder = calls.FindIndex(call => IsFolderCreation(call, "Service") && call.Contains(" guid=" + folderGuid, StringComparison.Ordinal)
+                && call.Contains(" parent_guid=f0000000-0000-0000-0000-0000000000aa", StringComparison.Ordinal));
+            Assert.True(pou >= 0 && folder > pou, string.Join(Environment.NewLine, calls));
+            Assert.Single(calls, call => IsFolderCreation(call));
+            Assert.Single(calls, call => call.StartsWith("objects.move guid=f0000000-0000-0000-0000-0000000000bb parent_guid=" + folderGuid, StringComparison.Ordinal));
+            Assert.Contains("Application/FB_New.Service.xml", GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base"));
+        }
+
+        // An import of *toggle*'s disk edit against *tree*: the IDE's snapshot is the
+        // fixture's, objects.create makes a folder with the guid it is given or the
+        // one *made* names for it, and an export by guid answers *entries*.
+        IDictionary<string, object> ImportMemberFolders(IDictionary<string, object> tree, StViewObject toggle, List<string> calls,
+            (string name, string guid)[] made, params string[] entries)
+        {
+            var current = new Dictionary<string, object> { { "declaration", toggle.Declaration }, { "implementation", toggle.Implementation } };
+            return ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                calls.Add(method + " " + string.Join(" ", args.Where(pair => pair.Key != "declaration" && pair.Key != "implementation" && pair.Key != "xml")
+                    .OrderBy(pair => pair.Key).Select(pair => pair.Key + "=" + pair.Value)));
+                if (method == "project.tree") return tree;
+                if (method == "project.export" && !args.ContainsKey("guids"))
+                {
+                    File.Copy(Path.Combine(Fixture, "snapshot.xml"), Convert.ToString(args["path"]), true);
+                    return new Dictionary<string, object>();
+                }
+                if (method == "project.export") return SnapshotReply(args, entries);
+                if (method == "objects.settext" || method == "objects.move") return new Dictionary<string, object>();
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", new[] { new Dictionary<string, object>(current) { { "guid", Convert.ToString(((IEnumerable<object>)args["guids"]).Single()) } } } } };
+                if (method == "objects.create")
+                {
+                    var name = Convert.ToString(args["name"]);
+                    var guid = args.TryGetValue("guid", out var given) ? Convert.ToString(given) : made.Single(level => level.name == name).guid;
+                    AddFolder(tree, Convert.ToString(args["parent_guid"]), name, guid);
+                    return new Dictionary<string, object> { { "guid", guid } };
+                }
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+        }
+
+        // A folder's file: the Application container's own, with the guid, name,
+        // parent and type of a folder.
+        static string FolderEntry(string view, string guid, string name, string parent)
+        {
+            var container = Directory.GetFiles(view, ".cds-object.xml", SearchOption.AllDirectories)
+                .First(path => path.Replace('\\', '/').EndsWith("/Application/.cds-object.xml", StringComparison.OrdinalIgnoreCase));
+            return File.ReadAllText(container)
+                .Replace("32d92914-bcb4-4227-b529-32fd90910eca", guid)
+                .Replace("<Single Name=\"ParentGuid\" Type=\"System.Guid\">1e5b3f5c-f0ee-4e98-9930-973ef33b8914</Single>",
+                    "<Single Name=\"ParentGuid\" Type=\"System.Guid\">" + parent + "</Single>")
+                .Replace("<Single Name=\"Name\" Type=\"string\">Application</Single>", "<Single Name=\"Name\" Type=\"string\">" + name + "</Single>")
+                .Replace("639b491f-5557-464c-af91-1471bac9f549", ObjectKinds.FolderType);
+        }
+
+        static string GuidOf(IDictionary<string, object> tree, string name) => Equals(tree["name"], name) ? Convert.ToString(tree["guid"])
+            : ((IList<IDictionary<string, object>>)tree["children"]).Select(child => GuidOf(child, name)).FirstOrDefault(guid => guid != null);
+
+        // The IDE shows a new folder *name* below the object of *parentGuid*, as once objects.create made it.
+        static void AddFolder(IDictionary<string, object> tree, string parentGuid, string name, string guid)
+        {
+            if (string.Equals(Convert.ToString(tree.TryGetValue("guid", out var own) ? own : null), parentGuid, StringComparison.OrdinalIgnoreCase))
+                ((IList<IDictionary<string, object>>)tree["children"]).Add(new Dictionary<string, object>
+                    { { "name", name }, { "guid", guid }, { "type", ObjectKinds.FolderType }, { "children", new List<IDictionary<string, object>>() } });
+            else foreach (var child in (IList<IDictionary<string, object>>)tree["children"]) AddFolder(child, parentGuid, name, guid);
+        }
+
+        static bool IsFolderCreation(string call, string name = null) => call.StartsWith("objects.create ", StringComparison.Ordinal)
+            && call.Contains(" kind=folder ", StringComparison.Ordinal) && (name == null || call.Contains(" name=" + name + " ", StringComparison.Ordinal));
+
         // An import leaves an object the IDE deleted since the last sync as it is
         // and names it: what the IDE did is not lost, and --force is the way back.
         [Fact]

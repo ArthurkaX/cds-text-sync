@@ -145,7 +145,7 @@ namespace Cts.Cli
                     if (parentGuid == null) throw new InvalidOperationException("validated new folder parent is missing: " + place.Key);
                     var parameters = Below(parentGuid, new Dictionary<string, object> { { "kind", "folder" }, { "name", Path.GetFileName(place.Key) } });
                     var own = FolderFile(place.Key);
-                    if (own != null) parameters["guid"] = NativeMetaValue(File.ReadAllText(Path.Combine(_work.View, own.Replace('/', Path.DirectorySeparatorChar))), "Guid").Trim('{', '}');
+                    if (own != null) parameters["guid"] = FolderGuid(own);
                     var reply = _call.Call("objects.create", parameters);
                     _work.Created[place.Key] = Convert.ToString(reply["guid"]);
                     _work.CreatedFolders.Add(place.Key);
@@ -155,17 +155,16 @@ namespace Cts.Cli
             // The folder's file, view-relative: Name/.cds-object.xml, or Name.xml for an
             // empty one; null for a folder inferred from the directories.  A folder made
             // again keeps the guid it names, the one the files below it name.
-            string FolderFile(string key)
+            string FolderFile(string key) => new[] { key + "/.cds-object.xml", key + ".xml" }.FirstOrDefault(candidate => FolderGuid(candidate) != null);
+
+            // The guid a folder's file on disk names, view-relative *path*; null for no folder's file there.
+            string FolderGuid(string path)
             {
-                foreach (var candidate in new[] { key + "/.cds-object.xml", key + ".xml" })
-                {
-                    var full = Path.Combine(_work.View, candidate.Replace('/', Path.DirectorySeparatorChar));
-                    if (!File.Exists(full)) continue;
-                    var xml = File.ReadAllText(full);
-                    if (string.Equals((NativeMetaValue(xml, "TypeGuid") ?? "").Trim().Trim('{', '}'), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase)
-                        && Guid.TryParse(NativeMetaValue(xml, "Guid"), out _)) return candidate;
-                }
-                return null;
+                var full = Path.Combine(_work.View, path.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(full)) return null;
+                var xml = File.ReadAllText(full);
+                return string.Equals((NativeMetaValue(xml, "TypeGuid") ?? "").Trim().Trim('{', '}'), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase)
+                    && Guid.TryParse(NativeMetaValue(xml, "Guid"), out var guid) ? guid.ToString() : null;
             }
 
             static bool IsContainer(CompareRecord record) => record.Path.EndsWith("/.cds-object.xml", StringComparison.OrdinalIgnoreCase);
@@ -207,6 +206,9 @@ namespace Cts.Cli
                     }
                     CreateWithText(item, "new object");
                 }
+                foreach (var folder in _work.MemberFolders)
+                    if (MemberFolder(folder.Owner, folder.Folder) == null)
+                        _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", "" }, { "name", folder.Folder }, { "path", folder.Path }, { "error", "its POU " + folder.Owner + " is not in the project" } });
                 foreach (var pair in _work.Writes) WriteText(_call, pair.Guid, pair.Item);
                 // The pragma's settings the IDE does not have yet, a removed one
                 // back to its default.
@@ -231,30 +233,45 @@ namespace Cts.Cli
             }
 
             // Puts the member *guid* into the folder below its POU its pragma
-            // names, the folders the POU lacks made first; out of any folder
-            // for none.
+            // names; out of any folder for none.
             void MoveToFolder(string guid, StViewObject item)
             {
                 var owner = string.Join("/", item.Path.Take(item.Path.Length - 1));
-                var target = _work.Created.TryGetValue(owner, out var made) ? made : _work.IdeByPath[owner];
-                var below = item.Folder.Length == 0 ? null : FindNode(_call.Call("project.tree", new Dictionary<string, object>()), target);
-                // A folder below a POU lies beside its file as Owner.Folder.xml, as export writes it.
-                var file = Path.ChangeExtension(item.File, null).Replace('\\', '/');
-                foreach (var name in item.Folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
+                var target = MemberFolder(owner, item.Folder) ?? throw new InvalidOperationException("validated owner is missing: " + owner);
+                _call.Call("objects.move", new Dictionary<string, object> { { "guid", guid }, { "parent_guid", target } });
+            }
+
+            // The guid of the folder *folder* ("Outer/Inner") below the POU *owner*,
+            // the POU's own for none, null for a POU the IDE lacks.  The levels the
+            // POU lacks are made, each with the guid its file names when the disk
+            // has one, and get their file beside the POU's file, as export writes it.
+            string MemberFolder(string owner, string folder)
+            {
+                var target = _work.Created.TryGetValue(owner, out var made) ? made : _work.IdeByPath.TryGetValue(owner, out var held) ? held : null;
+                if (target == null || folder.Length == 0) return target;
+                var below = FindNode(_call.Call("project.tree", new Dictionary<string, object>()), target);
+                var ownerFile = At(_work.Parsed.Objects, owner)?.File;
+                var stem = ownerFile == null ? owner : Path.ChangeExtension(ownerFile, null).Replace('\\', '/');
+                var names = folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+                for (var depth = 1; depth <= names.Length; depth++)
                 {
-                    var folder = Items(below != null && below.TryGetValue("children", out var raw) ? raw : null).FirstOrDefault(child =>
+                    var name = names[depth - 1];
+                    var found = Items(below != null && below.TryGetValue("children", out var raw) ? raw : null).FirstOrDefault(child =>
                         string.Equals(Convert.ToString(child["name"]), name, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(Convert.ToString(child["type"]), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase));
-                    file += "." + ProjectModel.SafeComponent(name);
-                    if (folder != null) target = Convert.ToString(folder["guid"]);
+                    if (found != null) target = Convert.ToString(found["guid"]);
                     else
                     {
-                        target = Convert.ToString(_call.Call("objects.create", new Dictionary<string, object> { { "kind", "folder" }, { "name", name }, { "parent_guid", target } })["guid"]);
-                        _memberFolders.Add(new IdeFile { Guid = target, Path = file + ".xml" });
+                        var file = ProjectModel.BesideOwner(stem, names.Take(depth));
+                        var parameters = new Dictionary<string, object> { { "kind", "folder" }, { "name", name }, { "parent_guid", target } };
+                        var own = FolderGuid(file);
+                        if (own != null) parameters["guid"] = own;
+                        target = Convert.ToString(_call.Call("objects.create", parameters)["guid"]);
+                        _memberFolders.Add(new IdeFile { Guid = target, Path = file });
                     }
-                    below = folder;
+                    below = found;
                 }
-                _call.Call("objects.move", new Dictionary<string, object> { { "guid", guid }, { "parent_guid", target } });
+                return target;
             }
 
             static IDictionary<string, object> FindNode(IDictionary<string, object> node, string guid)

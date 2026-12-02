@@ -35,6 +35,7 @@ namespace Cts.Cli
             internal List<TextWrite> Writes;
             internal List<MergeFileEdit> MergeFiles, IdeToDisk;
             internal List<RenameText> Renames;
+            internal List<MemberFolder> MemberFolders;
             // The IDE's folders the import deletes, deepest first, and of them those whose last object leaves.
             internal List<string> FolderDeletes, EmptiedFolders, FolderForms;
             internal Dictionary<string, string> Created;

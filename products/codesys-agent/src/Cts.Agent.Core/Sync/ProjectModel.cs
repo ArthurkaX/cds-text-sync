@@ -110,15 +110,19 @@ namespace Cts.Sync
             var parent = CollapsedParent(node);
             if (parent != null)
             {
-                // A member of a POU kept as XML lies beside it as Owner.Member.xml.
                 var parentParts = parent.Parts(this);
-                var nodePath = node.DisplayPath.Where(p => p.Length > 0).Select(SafeComponent).ToList();
-                var tail = nodePath.Take(parentParts.Count).SequenceEqual(parentParts) ? nodePath.Skip(parentParts.Count).ToList() : new List<string>();
-                tail.Add(SafeComponent(node.OutputName ?? node.Name));
-                return string.Join("/", parentParts.Take(parentParts.Count - 1).Concat(new[] { string.Join(".", parentParts.Skip(parentParts.Count - 1).Concat(tail)) })) + ".xml";
+                var names = node.DisplayPath.Where(p => p.Length > 0).ToList();
+                var tail = names.Select(SafeComponent).Take(parentParts.Count).SequenceEqual(parentParts) ? names.Skip(parentParts.Count).ToList() : new List<string>();
+                tail.Add(node.OutputName ?? node.Name);
+                return BesideOwner(string.Join("/", parentParts), tail);
             }
             var parts = node.Parts(this);
             return string.Join("/", HasOutputChildren(node) ? parts.Concat(new[] { ".cds-object.xml" }) : parts) + (HasOutputChildren(node) ? "" : ".xml");
         }
+
+        // A member of a POU kept as XML, and a folder below it, lies beside the
+        // POU's file *owner* (its path without .st) as Owner.Member.xml,
+        // Owner.Folder.Member.xml, Owner.Outer.Inner.xml: *names* is the path below the POU.
+        internal static string BesideOwner(string owner, IEnumerable<string> names) => owner + string.Concat(names.Select(name => "." + SafeComponent(name))) + ".xml";
     }
 }

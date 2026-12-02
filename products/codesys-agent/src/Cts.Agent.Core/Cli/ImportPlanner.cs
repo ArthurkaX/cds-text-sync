@@ -207,6 +207,15 @@ namespace Cts.Cli
                         _work.NativeRecords.Add(container);
                         _work.ForceRecords.Add(container);
                     }
+                // A folder below a POU is made below it with the members, after a new POU is made.
+                _work.MemberFolders = new List<MemberFolder>();
+                foreach (var record in _work.NativeRecords.Where(record => record.Category == "added").ToList())
+                {
+                    var folder = MemberFolderAt(record.Path);
+                    if (folder == null) continue;
+                    _work.NativeRecords.Remove(record);
+                    _work.MemberFolders.Add(folder);
+                }
                 // An empty folder's file is Name.xml, not Name/.cds-object.xml: a new one is made as the other folders are.
                 foreach (var record in _work.NativeRecords.Where(record => record.Category == "added" && NewEmptyFolder(record)).ToList())
                 {
@@ -243,6 +252,20 @@ namespace Cts.Cli
 
             bool FolderFileAt(string path) => string.Equals((NativeMetaValue(File.ReadAllText(ViewFile(path)), "TypeGuid") ?? "").Trim().Trim('{', '}'),
                 ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase);
+
+            // A folder's file beside a POU's, Owner.Folder.xml (Owner.Outer.Inner.xml),
+            // as export writes a folder below a POU: the POU whose file's name it
+            // extends and the folder's path below it; null for any other file.
+            MemberFolder MemberFolderAt(string path)
+            {
+                if (path.EndsWith("/.cds-object.xml", StringComparison.OrdinalIgnoreCase) || !File.Exists(ViewFile(path)) || !FolderFileAt(path)) return null;
+                var stem = Path.ChangeExtension(path, null).Replace('\\', '/');
+                var owner = _work.Parsed.Objects.Where(item => CreateKind(item.Kind) == "pou" || CreateKind(item.Kind) == "interface")
+                    .Select(item => new { item.Key, Stem = Path.ChangeExtension(item.File, null).Replace('\\', '/') })
+                    .Where(item => stem.StartsWith(item.Stem + ".", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(item => item.Stem.Length).FirstOrDefault();
+                return owner == null ? null : new MemberFolder { Owner = owner.Key, Folder = stem.Substring(owner.Stem.Length + 1).Replace('.', '/'), Path = path };
+            }
 
             bool NewEmptyFolder(CompareRecord record)
             {

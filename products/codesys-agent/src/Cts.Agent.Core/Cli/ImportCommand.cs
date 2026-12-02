@@ -201,6 +201,14 @@ namespace Cts.Cli
             internal StViewObject Item;
         }
 
+        // A folder below a POU whose file the disk has, Owner.Outer.Inner.xml
+        // (*Path*): made below the POU *Owner* (its key) with the members,
+        // *Folder* its path below the POU ("Outer/Inner").
+        internal sealed class MemberFolder
+        {
+            internal string Owner, Folder, Path;
+        }
+
         internal sealed class RenameText
         {
             internal string Guid;
