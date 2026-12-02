@@ -563,11 +563,12 @@ namespace Cts.Analysis
         static bool Same(GlobalAccess a, GlobalAccess b) => a.Constant != null && b.Constant != null && GlobalAccessIndex.Value(a.Constant) == GlobalAccessIndex.Value(b.Constant) && a.Field.Equals(b.Field, StringComparison.OrdinalIgnoreCase);
 
         // One program several tasks run is the program's hazard, not one of
-        // the variables its own code (body, actions, methods) reaches.
+        // the variables its own code (body, actions, methods) reaches; its
+        // method or accessor another task calls is no such program.
         bool OneProgram(IEnumerable<GlobalAccess> accesses)
         {
             var code = accesses.Select(access => Program(access.Unit)).Distinct().ToList();
-            return code.Count == 1 && code[0]?.Kind == Kinds.Program;
+            return code.Count == 1 && code[0]?.Kind == Kinds.Program && Running(code[0]).Count > 1;
         }
 
         Unit Program(Unit unit) => unit.Kind == Kinds.Program ? unit : _snapshot.InstanceOwner(unit);

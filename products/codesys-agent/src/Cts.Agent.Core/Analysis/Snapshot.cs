@@ -129,10 +129,28 @@ namespace Cts.Analysis
         internal readonly Dictionary<string, FileDirectives> Directives = new Dictionary<string, FileDirectives>(StringComparer.Ordinal);
         readonly Dictionary<string, Unit> _byId = new Dictionary<string, Unit>(StringComparer.Ordinal);
         readonly Dictionary<string, List<Unit>> _byName = new Dictionary<string, List<Unit>>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, List<Unit>> _programs = new Dictionary<string, List<Unit>>(StringComparer.OrdinalIgnoreCase);
         HashSet<string> _blockTypes;
 
         internal Unit Find(string id) => id != null && _byId.TryGetValue(id, out var unit) ? unit : null;
         internal List<Unit> ByName(string name) => _byName.TryGetValue(name ?? "", out var units) ? units : new List<Unit>();
+        // The programs code calls by a name: MAIN in a file named MAIN__1a2b3c4d too.
+        internal List<Unit> Programs(string name) => _programs.TryGetValue(name ?? "", out var units) ? units : new List<Unit>();
+
+        // Of units of one name, the one whose file lies nearest the unit's,
+        // in its application; null for none.
+        internal static Unit Nearest(IEnumerable<Unit> units, Unit unit)
+        {
+            int Shared(Unit other)
+            {
+                var a = other.SourcePath.Split('/');
+                var b = unit.SourcePath.Split('/');
+                var count = 0;
+                while (count < Math.Min(a.Length, b.Length) - 1 && a[count].Equals(b[count], StringComparison.OrdinalIgnoreCase)) count++;
+                return count;
+            }
+            return units.OrderByDescending(Shared).FirstOrDefault();
+        }
         // Whether a declared type is one of the project's function blocks,
         // named in full or by its last segment (Lib.FB_X or FB_X).
         internal bool IsFunctionBlockType(string type)
@@ -281,6 +299,10 @@ namespace Cts.Analysis
                 _byId[unit.Id] = unit;
                 if (!_byName.TryGetValue(unit.QualifiedName, out var list)) _byName[unit.QualifiedName] = list = new List<Unit>();
                 list.Add(unit);
+                if (unit.Kind != Kinds.Program) continue;
+                var name = unit.Header.Success ? unit.Header.Groups["name"].Value : LastSegment(unit.QualifiedName);
+                if (!_programs.TryGetValue(name, out var programs)) _programs[name] = programs = new List<Unit>();
+                programs.Add(unit);
             }
         }
 

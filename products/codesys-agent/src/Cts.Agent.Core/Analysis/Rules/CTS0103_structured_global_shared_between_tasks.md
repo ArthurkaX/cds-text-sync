@@ -5,7 +5,8 @@ related: [CTS0102, CTS0104]
 
 ## What it is
 
-A GVL variable, or a variable of a program (`PROG.stData`), of a structure
+A GVL variable, or a variable of a program (`PROG.stData`; not its
+`VAR_TEMP`, made anew on each call, nor a `VAR_IN_OUT`, the caller's), of a structure
 (or union), array or string type that a task of an application writes, whole or in part, and another task of the same
 application reads, where the read can take in part old and part new values:
 

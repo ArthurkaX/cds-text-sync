@@ -65,6 +65,25 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_property_used_from_another_folder_ties_it_to_the_folder_of_its_block()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-c107-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var snapshot = Build(root, new Dictionary<string, string>
+                {
+                    ["Main/PRG_Main.st"] = "PROGRAM PRG_Main\nVAR\n    fbAxis : FB_Axis;\nEND_VAR\n// --- implementation ---\nfbAxis();\n",
+                    ["Axis/FB_Axis.st"] = Block("FB_Axis", "    n : INT;\n", "n := 1;") + "END_FUNCTION_BLOCK\n\nPROPERTY P_Speed : INT\nGET\n// --- implementation ---\nP_Speed := n;\nEND_GET\nSET\n// --- implementation ---\nn := P_Speed;\nEND_SET\nEND_PROPERTY\n",
+                    ["Panel/FB_Panel.st"] = Block("FB_Panel", "    n : INT;\n", "n := PRG_Main.fbAxis.P_Speed;\nPRG_Main.fbAxis.P_Speed := 2;"),
+                }, new[] { "PRG_Main" });
+                var calls = ModuleDiagram.Structure(snapshot).References().Where(reference => reference.Kind == FolderReference.Call && reference.From.Display() == "FB_Panel")
+                    .Select(reference => reference.To.Display()).OrderBy(each => each, StringComparer.Ordinal).ToList();
+                Assert.Equal(new[] { "FB_Axis.P_Speed.Get", "FB_Axis.P_Speed.Set" }, calls);
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        [Fact]
         public void A_program_variable_is_handed_in_by_the_program_that_calls_the_function()
         {
             var messages = Find(new Dictionary<string, string>

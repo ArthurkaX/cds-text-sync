@@ -73,13 +73,12 @@ namespace Cts.Analysis
     internal sealed class GlobalAccessIndex
     {
         static readonly Regex PathName = new Regex(@"\b(?<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\b");
-        static readonly Regex QualifiedOnly = new Regex(@"\{\s*attribute\s+'qualified_only'\s*\}", RegexOptions.IgnoreCase);
+        internal static readonly Regex QualifiedOnly = new Regex(@"\{\s*attribute\s+'qualified_only'\s*\}", RegexOptions.IgnoreCase);
         readonly Dictionary<string, Tuple<Unit, VarMember>> _qualified = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Tuple<Unit, VarMember>> _bare = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> _ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // The programs by the name code calls them, several when
         // applications each have one of that name.
-        readonly Dictionary<string, List<Unit>> _programs = new Dictionary<string, List<Unit>>(StringComparer.OrdinalIgnoreCase);
         readonly Snapshot _snapshot;
         readonly ExecutionGraph _graph;
         // What a callee does with a VAR_IN_OUT, by its id and the parameter.
@@ -98,12 +97,6 @@ namespace Cts.Analysis
                     if (_bare.TryGetValue(member.Name, out var known) && known.Item1.Id != unit.Id) _ambiguous.Add(member.Name);
                     else _bare[member.Name] = Tuple.Create(unit, member);
                 }
-            foreach (var program in snapshot.Units.Where(unit => unit.Kind == Kinds.Program))
-            {
-                var name = program.Header.Success ? program.Header.Groups["name"].Value : Snapshot.LastSegment(program.QualifiedName);
-                if (!_programs.TryGetValue(name, out var list)) _programs[name] = list = new List<Unit>();
-                list.Add(program);
-            }
         }
 
         // A program's variables live as long as a global's, and any code
@@ -123,20 +116,8 @@ namespace Cts.Analysis
         }
 
         // The program a name calls from the unit: of several of that name,
-        // the one whose file lies nearest, in the unit's application.
-        Unit Program(Unit unit, string name)
-        {
-            if (!_programs.TryGetValue(name, out var programs)) return null;
-            int Shared(Unit program)
-            {
-                var a = program.SourcePath.Split('/');
-                var b = unit.SourcePath.Split('/');
-                var count = 0;
-                while (count < Math.Min(a.Length, b.Length) - 1 && a[count].Equals(b[count], StringComparison.OrdinalIgnoreCase)) count++;
-                return count;
-            }
-            return programs.OrderByDescending(Shared).First();
-        }
+        // the one of the unit's application.
+        Unit Program(Unit unit, string name) => Snapshot.Nearest(_snapshot.Programs(name), unit);
 
         // The global a path in the unit's code starts with: GVL.x(.member),
         // PROG.x(.member), a bare x(.member) of the unit's program, else of
@@ -249,8 +230,9 @@ namespace Cts.Analysis
                 {
                     // An element or a field below it written is the variable
                     // written. An address handed on (ADR) is mostly a copy's
-                    // source, so it is no write.
-                    var direct = Access(field, StBlocks.AssignedAt(text, path.Start, path.Selectors));
+                    // source, so it is no write, nor is a property written
+                    // (Fast.fbAxis.P := 5): its Set runs.
+                    var direct = Access(field, StBlocks.AssignedAt(text, path.Start, path.Selectors) && !_graph.UsesProperty(unit, section.At(path.Start)));
                     direct.Constant = Stored(text, path.Selectors);
                     direct.Once = direct.Write && once.Any(arm => arm.Item1 <= direct.Offset && direct.Offset < arm.Item2);
                     direct.Conditional = direct.Write && Conditional(unit, direct.Offset);
@@ -328,12 +310,20 @@ namespace Cts.Analysis
             if (instance == null) return found;
             foreach (var parameter in _snapshot.InstanceOwner(call.Member).VarBlocks.Where(block => block.Scope == "VAR_IN_OUT").SelectMany(block => block.Members).Where(member => member.Name.Length > 0))
             {
-                // A method's own variable of that name hides the block's.
-                if (call.Member.Members().Any(member => member.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase))) continue;
                 if (!Bindings.TryGetValue(instance + "\n" + ExecutionGraph.Key(parameter.Name), out var given)) continue;
-                var use = Uses(call.Member, parameter.Name, walking, out var reached);
-                back = Math.Min(back, reached);
-                if (use != null) found.AddRange(given.Select(each => Tuple.Create(each.Item1, each.Item2, use)));
+                // A method's own variable of that name hides the block's from
+                // it, not from the methods it calls on its instance.
+                bool Hides(Unit code) => code.Members().Any(member => member.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase));
+                var use = new Use();
+                foreach (var entry in Hides(call.Member) ? Own(call.Member).Where(each => !Hides(each)) : new[] { call.Member })
+                {
+                    var each = Uses(entry, parameter.Name, walking, out var reached);
+                    back = Math.Min(back, reached);
+                    if (each == null) continue;
+                    use.Writes.AddRange(each.Writes);
+                    use.Reads.AddRange(each.Reads);
+                }
+                found.AddRange(given.Select(each => Tuple.Create(each.Item1, each.Item2, use)));
             }
             return found;
         }
@@ -370,7 +360,7 @@ namespace Cts.Analysis
             Unit holder;
             VarMember member;
             int next;
-            var program = parts.Length > 1 ? _snapshot.ByName(parts[0]).FirstOrDefault(each => each.Kind == Kinds.Program) : null;
+            var program = parts.Length > 1 ? Program(unit, parts[0]) : null;
             if (_snapshot.MembersSeenBy(unit).Any(each => Named(each, 0)))
             {
                 holder = unit.Members().Any(each => Named(each, 0)) ? unit : _snapshot.InstanceOwner(unit);
@@ -579,21 +569,24 @@ namespace Cts.Analysis
 
         // Callee and the methods and actions of its block it calls on its
         // own instance, however deep, that name the parameter as it does.
-        List<Unit> Code(Unit callee, string parameter)
+        List<Unit> Code(Unit callee, string parameter) => new[] { callee }.Concat(Own(callee).Where(next => Sees(next, callee, parameter))).ToList();
+
+        // The methods and actions of its block the code calls on its own
+        // instance, however deep.
+        IEnumerable<Unit> Own(Unit code)
         {
-            var block = callee.Kind == Kinds.FunctionBlock ? callee : _snapshot.InstanceOwner(callee);
-            var code = new List<Unit> { callee };
-            var queue = new Queue<Unit>(code);
-            var seen = new HashSet<Unit>(code);
+            var block = code.Kind == Kinds.FunctionBlock ? code : _snapshot.InstanceOwner(code);
+            if (block == null) yield break;
+            var queue = new Queue<Unit>(new[] { code });
+            var seen = new HashSet<Unit> { code };
             while (queue.Count > 0)
                 foreach (var key in _graph.OwnCalls(queue.Dequeue()))
                 {
-                    var next = _snapshot.ByName(key).FirstOrDefault(each => Kinds.IsCallable(each.Kind) && block != null && _snapshot.InstanceOwner(each) == block);
+                    var next = _snapshot.ByName(key).FirstOrDefault(each => Kinds.IsCallable(each.Kind) && _snapshot.InstanceOwner(each) == block);
                     if (next == null || !seen.Add(next)) continue;
-                    if (Sees(next, callee, parameter)) code.Add(next);
+                    yield return next;
                     queue.Enqueue(next);
                 }
-            return code;
         }
 
         // Whether the code names by *parameter* what callee does: callee

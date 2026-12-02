@@ -49,6 +49,10 @@ namespace Cts.Analysis
         readonly Snapshot _snapshot;
         readonly Dictionary<string, HashSet<string>> _names = new Dictionary<string, HashSet<string>>();
         readonly Dictionary<string, string> _globalTypes = new Dictionary<string, string>();
+        // A GVL variable's type by its bare name, null for a name of several.
+        readonly Dictionary<string, string> _bareTypes = new Dictionary<string, string>();
+        // Each property use, by caller and offset.
+        readonly HashSet<string> _properties = new HashSet<string>(StringComparer.Ordinal);
 
         internal ExecutionGraph(Snapshot snapshot)
         {
@@ -60,7 +64,11 @@ namespace Cts.Analysis
             }
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsGlobals(unit.Kind)))
                 foreach (var member in unit.Members().Where(m => !string.IsNullOrEmpty(m.Name) && !string.IsNullOrEmpty(m.Type.Trim())))
+                {
                     _globalTypes[Key(unit.QualifiedName + "." + member.Name)] = member.Type.Trim();
+                    if (GlobalAccessIndex.QualifiedOnly.IsMatch(unit.Text ?? "")) continue;
+                    _bareTypes[Key(member.Name)] = _bareTypes.ContainsKey(Key(member.Name)) ? null : member.Type.Trim();
+                }
             foreach (var unit in snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind))) Collect(unit);
         }
 
@@ -180,20 +188,21 @@ namespace Cts.Analysis
             if (section.IsEmpty) return;
             var caller = Key(unit.QualifiedName);
             var locals = new Dictionary<string, string>();
-            foreach (var member in unit.Members().Where(m => m.Name.Length > 0 && m.Type.Length > 0)) locals[Key(member.Name)] = member.Type.Trim();
-            // An accessor's owner is the block or program of its property.
+            // An accessor's owner is the block or program of its property;
+            // a variable of the unit's own hides the owner's.
             var owner = _snapshot.InstanceOwner(unit);
-            if (owner != null)
-                foreach (var member in owner.Members().Where(m => m.Name.Length > 0 && m.Type.Length > 0)) locals[Key(member.Name)] = member.Type.Trim();
+            foreach (var member in _snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0 && m.Type.Length > 0)) locals[Key(member.Name)] = member.Type.Trim();
             // The declared type of a local, a GVL variable, or a member of
             // one or of a program, however deep (MAIN.fbDrive.fbTimer).
             string InstanceType(string path)
             {
                 if (locals.TryGetValue(Key(path), out var type)) return type;
                 if (_globalTypes.TryGetValue(Key(path), out var global)) return global;
+                if (_bareTypes.TryGetValue(Key(path), out var bare)) return bare;
                 var dot = path.LastIndexOf('.');
                 if (dot < 0) return null;
-                var holder = InstanceType(path.Substring(0, dot)) ?? (Program(path.Substring(0, dot)) ? path.Substring(0, dot) : null);
+                var prefix = path.Substring(0, dot);
+                var holder = InstanceType(prefix) is string held ? Block(held, unit) : Program(prefix, unit);
                 return holder == null ? null : MemberType(holder, path.Substring(dot + 1));
             }
 
@@ -259,76 +268,92 @@ namespace Cts.Analysis
             }
 
             // A property read runs its Get, one written its Set, in the
-            // caller's task: fbAxis.P, PROG.P, THIS^.P, SUPER^.P, and P in
-            // the code of its block or program. In its own accessors P is
-            // the value.
+            // caller's task: fbAxis.P, PROG.P, THIS^.P, SUPER^.P,
+            // THIS^.fbAxis.P, and P in the code of its block or program. In
+            // its own accessors P is the value.
             var text = section.Text;
             var itself = unit.Kind == Kinds.PropertyGet || unit.Kind == Kinds.PropertySet ? Snapshot.LastSegment(unit.OwnerName ?? "") : null;
             foreach (var path in GlobalAccessIndex.Paths(text))
             {
-                var parts = path.Parts;
-                var head = parts[0].ToUpperInvariant();
-                IEnumerable<string> scopes = null;
-                string property = null;
-                var names = 1;
-                var end = 0;
-                if (head == "THIS" || head == "SUPER")
+                var names = path.Parts;
+                var head = names[0].ToUpperInvariant();
+                var self = head == "THIS" || head == "SUPER";
+                var start = path.Start;
+                if (self)
                 {
                     var after = Dereferenced.Match(text, path.End);
                     if (!after.Success) continue;
-                    scopes = Scopes(owner ?? unit).Skip(head == "SUPER" ? 1 : 0);
-                    property = after.Groups["name"].Value;
-                    end = after.Index + after.Length;
+                    names = Regex.Split(after.Groups["names"].Value, @"\s*\.\s*");
+                    start = after.Groups["names"].Index;
                 }
-                else
+                IEnumerable<string> scopes = null;
+                string property = null;
+                var used = 1;
+                // The first name past an instance that names a property, the
+                // first of THIS^ or SUPER^ the block's own.
+                for (var at = self ? 0 : 1; at < names.Length && property == null; at++)
                 {
-                    // The first part past an instance that names a property.
-                    for (var at = 1; at < parts.Length && property == null; at++)
-                    {
-                        var holder = InstanceType(string.Join(".", parts.Take(at))) ?? (at == 1 && Program(parts[0]) ? parts[0] : null);
-                        var block = holder == null ? null : _snapshot.ByName(Snapshot.LastSegment(holder)).FirstOrDefault(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Program);
-                        if (block == null || !Scopes(block).Any(scope => Accessor(scope, parts[at], false) != null || Accessor(scope, parts[at], true) != null)) continue;
-                        scopes = Scopes(block);
-                        property = parts[at];
-                        names = at + 1;
-                    }
-                    if (property == null && !locals.ContainsKey(Key(parts[0])) && !parts[0].Equals(itself, StringComparison.OrdinalIgnoreCase))
-                    {
-                        scopes = Scopes(owner ?? unit);
-                        property = parts[0];
-                    }
+                    var block = self ? names.Take(at).Aggregate(owner ?? unit, (holder, name) => holder != null && MemberType(holder, name) is string member ? Block(member, unit) : null)
+                        : InstanceType(string.Join(".", names.Take(at))) is string typed ? Block(typed, unit) : at == 1 ? Program(names[0], unit) : null;
+                    if (block == null || block.Kind == Kinds.Struct) continue;
+                    var family = Scopes(block).Skip(head == "SUPER" && at == 0 ? 1 : 0).ToList();
+                    if (!family.Any(scope => Accessor(scope, names[at], false) != null || Accessor(scope, names[at], true) != null)) continue;
+                    scopes = family;
+                    property = names[at];
+                    used = at + 1;
+                }
+                // A bare P, or P.x, unless the name is the code's own variable
+                // or a type, list or program of the project (Mode.Run).
+                if (property == null && !self && !locals.ContainsKey(Key(names[0])) && !names[0].Equals(itself, StringComparison.OrdinalIgnoreCase)
+                    && (names.Length == 1 || !_snapshot.ByName(names[0]).Any(each => each.OwnerName == null) && _snapshot.Programs(names[0]).Count == 0))
+                {
+                    scopes = Scopes(owner ?? unit);
+                    property = names[0];
                 }
                 if (property == null) continue;
-                if (end == 0) end = path.Start + Regex.Match(text.Substring(path.Start), @"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){" + (names - 1) + "}").Length;
+                var end = start + Regex.Match(text.Substring(start), @"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){" + (used - 1) + "}").Length;
                 // Only the property itself written, not a part of what it gives, runs the Set.
                 var set = text.Substring(end, path.Selectors - end).Trim().Length == 0 && StBlocks.AssignedAt(text, path.Start, path.Selectors);
                 var accessor = scopes.Select(scope => Accessor(scope, property, set)).FirstOrDefault(found => found != null);
-                if (accessor != null) Add(caller, accessor, section.At(path.Start), text.Substring(path.Start, end - path.Start));
+                if (accessor == null) continue;
+                // THIS^.fbAxis.P calls through fbAxis as fbAxis.P does.
+                var from = self && used > 1 ? start : path.Start;
+                Add(caller, accessor, section.At(from), text.Substring(from, end - from));
+                _properties.Add(caller + "\n" + section.At(from));
             }
         }
 
-        static readonly Regex Dereferenced = new Regex(@"\G\s*\^\s*\.\s*(?<name>[A-Za-z_]\w*)");
+        static readonly Regex Dereferenced = new Regex(@"\G\s*\^\s*\.\s*(?<names>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)");
+
+        // Whether the unit's code reads or writes a property at the offset:
+        // a call of its accessor, no use of the variable that holds it.
+        internal bool UsesProperty(Unit unit, int offset) => _properties.Contains(Key(unit.QualifiedName) + "\n" + offset);
 
         // The key of the Set or the Get of the block's property, or null.
         string Accessor(string block, string property, bool set) => Resolve(block + "." + property + (set ? ".set" : ".get"));
 
-        bool Program(string name) => _snapshot.ByName(name).Any(unit => unit.Kind == Kinds.Program);
+        // The program a name calls from the unit, of several the one of its application.
+        Unit Program(string name, Unit unit) => Snapshot.Nearest(_snapshot.Programs(name), unit);
 
-        // The type of member name of the program or function block type.
-        string MemberType(string type, string name)
-        {
-            var holder = _snapshot.ByName(Snapshot.LastSegment(type)).FirstOrDefault(unit => unit.Kind == Kinds.Program || unit.Kind == Kinds.FunctionBlock || unit.Kind == Kinds.Struct);
-            return holder == null ? null : Snapshot.Fields(holder).Where(field => Key(field.Item1) == Key(name) && field.Item2.Length > 0).Select(field => field.Item2.Trim()).FirstOrDefault();
-        }
+        // The function block or structure a type names, seen from the unit.
+        Unit Block(string type, Unit unit) =>
+            Snapshot.Nearest(_snapshot.ByName(Snapshot.LastSegment(type)).Where(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Struct), unit);
+
+        // The type of member name of the program, function block, the blocks
+        // it extends, or structure.
+        string MemberType(Unit holder, string name) => Family(holder).SelectMany(Snapshot.Fields)
+            .Where(field => Key(field.Item1) == Key(name) && field.Item2.Length > 0).Select(field => field.Item2.Trim()).FirstOrDefault();
 
         // A function block and the blocks it extends, nearest first: where a
         // bare call to a method or action of its own resolves.
-        IEnumerable<string> Scopes(Unit block)
+        IEnumerable<string> Scopes(Unit block) => Family(block).Select(each => each.QualifiedName);
+
+        IEnumerable<Unit> Family(Unit block)
         {
             var seen = new HashSet<string>();
             for (var current = block; current != null && seen.Add(Key(current.QualifiedName));)
             {
-                yield return current.QualifiedName;
+                yield return current;
                 var extends = ExtendsName.Match(current.Declaration ?? "");
                 current = extends.Success ? _snapshot.ByName(Snapshot.LastSegment(extends.Groups[1].Value)).FirstOrDefault(unit => unit.Kind == Kinds.FunctionBlock) : null;
             }

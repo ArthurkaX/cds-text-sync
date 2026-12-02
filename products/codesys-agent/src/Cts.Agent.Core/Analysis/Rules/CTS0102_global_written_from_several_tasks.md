@@ -6,7 +6,8 @@ related: [CTS0103, CTS0104, CTS0096]
 ## What it is
 
 A GVL variable, or a variable of a program (`PROG.x` in other code, `x` in
-the program's own code, its methods and actions; not its `VAR_TEMP`), that
+the program's own code, its methods, actions and property accessors; not
+its `VAR_TEMP`, made anew on each call, nor a `VAR_IN_OUT`, the caller's), that
 the code of two or more tasks of one application assigns. What a task runs is its programs from the task configuration and everything
 their code calls: function blocks (by type, whichever instance), methods,
 actions and functions. Each task in the message lists the code that writes.
@@ -25,9 +26,12 @@ through an instance (`Fast.fbFill.Clear()`) writes what the instance's
 `VAR_IN_OUT` was given (`fbFill(aBuf := GVL.aBuf)`) in the task that calls
 the method; one the block's own code calls, in the task that calls the
 instance. A property read (`fb.P`) runs its `GET` and one assigned (`fb.P
-:= 5`) its `SET`, in the task of the code that uses it, the same way. A
+:= 5`) its `SET`, in the task of the code that uses it, the same way
+(`PROG.P`, `THIS^.fbAxis.P`, `SUPER^.P`, a bare `P` in its block or
+program); assigning it writes nothing of the instance itself. A
 write passed through `ADR`, a pointer or a reference is not seen. A program that two tasks
-run is reported once, by CTS0104, not here for each variable it writes.
+run is reported once, by CTS0104, not here for each variable it writes;
+its method or accessor that another task calls writes in that task.
 
 Writes that cannot lose anything are not reported:
 
