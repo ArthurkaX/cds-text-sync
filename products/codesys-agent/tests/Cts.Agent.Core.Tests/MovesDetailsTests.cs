@@ -44,6 +44,37 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void Two_cyclic_tasks_of_the_same_interval_written_differently_are_the_same_pace()
+        {
+            var literal = Move(Cyclic("TaskSlow", "T#1s", 2), Cyclic("TaskFast", "T#1000MS", 2));
+            var written = Move(Cyclic("TaskSlow", "1000 ms", 2), Cyclic("TaskFast", "T#1s", 2));
+            Assert.Null(literal.Warning());
+            Assert.Null(written.Warning());
+            Assert.Equal(0, literal.Severity());
+            Assert.Equal(0, written.Severity());
+            // Neither a faster nor a slower pace, and the same pace shifts nothing.
+            Assert.Equal(Tuple.Create(0.0, 0), literal.Shift());
+            Assert.Equal(Tuple.Create(0.0, 0), written.Shift());
+        }
+
+        [Fact]
+        public void Two_event_tasks_on_the_same_event_are_the_same_pace_on_different_events_a_kind_reason()
+        {
+            PlcTask Event(string name, string trigger) => new PlcTask { Name = name, Kind = "Event", Event = trigger, Priority = 2 };
+            var same = Move(Event("TaskA", "bStart"), Event("TaskB", "bStart"));
+            Assert.Null(same.Warning());
+            Assert.Equal(0, same.Severity());
+            Assert.Equal(Tuple.Create(0.0, 0), same.Shift());
+            Assert.Equal("runs on event bStart as now, priority 2 as now", same.Rhythm());
+            // Another event is another pace, and the kind says so, not faster or slower.
+            var other = Move(Event("TaskA", "bStart"), Event("TaskB", "bStop"));
+            Assert.Equal("runs on event bStop instead of on event bStart: how often it runs changes", other.Warning());
+            Assert.Equal(100, other.Severity());
+            // No factor in time to weigh, only the pace itself changing.
+            Assert.Equal(Tuple.Create(double.MaxValue, 0), other.Shift());
+        }
+
+        [Fact]
         public void A_less_urgent_task_at_the_same_pace_is_warned_of()
         {
             var later = Move(Cyclic("TaskFast", "2 ms", 1), Cyclic("TaskComm", "2 ms", 5));
@@ -376,6 +407,55 @@ namespace Cts.Agent.Tests
                 (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
                 Assert.True(code == 0, output);
                 Assert.Contains(" hazards=0 moves=0", output);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void A_hazard_analyze_suppresses_is_neither_counted_nor_fixed_by_a_move()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL_Shown.st"] = "VAR_GLOBAL\n    a : INT;\nEND_VAR\n",
+                ["GVL_Known.st"] = "VAR_GLOBAL\n    b : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL_Shown.a := 1;\nGVL_Known.b := 1;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL_Shown.a := 2;\nGVL_Known.b := 2;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 1, 10, "Slow");
+            });
+            try
+            {
+                // cts analyze reports both hazards, and a suppression decides one of them.
+                var (code, output, _) = CliTests.RunLocal("analyze", "--workspace", root, "--json", "--fail-on", "never");
+                Assert.Equal(0, code);
+                var reported = AnalysisReport.Parse(output).Findings.Where(finding => finding.RuleId == "CTS0102").ToList();
+                Assert.Equal(2, reported.Count);
+                var known = reported.Single(finding => finding.Message.Contains("GVL_Known.b"));
+                var decisions = Path.Combine(root, "decisions.json");
+                File.WriteAllText(decisions, AnalysisReport.Decisions(new[] { known }, "suppress", " written by both on purpose "));
+                Assert.Equal(0, CliTests.RunLocal("analyze", "triage", "--workspace", root, "--apply", decisions).code);
+                (code, output, _) = CliTests.RunLocal("analyze", "--workspace", root, "--json", "--fail-on", "never");
+                Assert.Equal(0, code);
+                var after = AnalysisReport.Parse(output);
+                var left = Assert.Single(after.Findings, finding => finding.RuleId == "CTS0102");
+                Assert.Contains("GVL_Shown.a", left.Message);
+                Assert.Equal(1, after.Suppressed);
+
+                // The task diagram counts the hazard cts analyze reports, not the suppressed one.
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=1", output);
+
+                // And the move fixes the one it reports, nothing the suppression holds.
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=1 ", output);
+                Assert.Contains("move Fast=TaskSlow: fixes 1, adds 0", output);
+                Assert.Contains("fixed: CTS0102 'GVL_Shown.a'", output);
+                Assert.DoesNotContain("GVL_Known.b", output);
             }
             finally { Directory.Delete(root, true); }
         }
