@@ -217,14 +217,13 @@ namespace Cts.Cli
                     else if (!_memberFolders.Any(item => string.Equals(item.Path, folder.Path, StringComparison.OrdinalIgnoreCase)))
                         _memberFolders.Add(new IdeFile { Guid = guid, Path = folder.Path });
                 }
-                foreach (var pair in _work.Writes) WriteText(_call, pair.Guid, pair.Item);
+                foreach (var pair in _work.Writes) WriteText(_call, pair.Guid, pair.Item, IdeObject(pair));
                 // The pragma's settings the IDE does not have yet, a removed one
                 // back to its default.
                 _settings = new List<string>();
                 foreach (var pair in _work.Writes)
                 {
-                    // A renamed object's IDE object is at its old key.
-                    var ide = At(_work.IdeObjects, _work.IdePathByGuid.TryGetValue(GuidKey(pair.Guid), out var idePath) ? idePath : pair.Item.Key);
+                    var ide = IdeObject(pair);
                     foreach (var setting in StPragma.Settings)
                     {
                         var value = StPragma.Value(pair.Item.Settings, setting);
@@ -251,6 +250,10 @@ namespace Cts.Cli
                 }
                 _readBack = _work.Writes.Count == 0 ? new List<IDictionary<string, object>>() : ReadBack(_call, _work.Writes);
             }
+
+            // The IDE's text of the object *write* goes to; a renamed object's is at its old key.
+            StViewObject IdeObject(TextWrite write) =>
+                At(_work.IdeObjects, _work.IdePathByGuid.TryGetValue(GuidKey(write.Guid), out var idePath) ? idePath : write.Item.Key);
 
             // Puts the member *guid* into the folder below its POU its pragma
             // names; out of any folder for none.

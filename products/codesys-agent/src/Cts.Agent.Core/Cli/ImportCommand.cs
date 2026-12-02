@@ -85,7 +85,7 @@ namespace Cts.Cli
                 foreach (var item in Values(data, key))
                     output.Detail(Tag(key, syncing) + " " + Name(item)
                         + (key == "conflicts" && item is IDictionary<string, object> conflict && conflict.ContainsKey("path") ? " " + conflict["path"] : "")
-                        + (key == "unapplied_objects" && item is IDictionary<string, object> miss && miss.ContainsKey("error") ? ": " + miss["error"] : ""));
+                        + (key == "unapplied_objects" && item is IDictionary<string, object> miss ? ": " + UnappliedCause(miss) : ""));
             foreach (var library in Items(data.ContainsKey("libraries_not_loaded") ? data["libraries_not_loaded"] : null))
                 output.Detail("library not loaded " + library["name"] + ": " + library["error"] + " (" + library["hint"] + ")");
             foreach (var item in ideKept) output.Detail(ComparePlanner.IdeChangedLine(item));
@@ -97,6 +97,11 @@ namespace Cts.Cli
             if (Equals(data.ContainsKey("partial") ? data["partial"] : null, true)) output.Partial().WithExitCode(2);
             return output;
         }
+
+        // Why the IDE did not take *miss*: the agent's error, else the parts it read back otherwise.
+        static string UnappliedCause(IDictionary<string, object> miss) => miss.TryGetValue("error", out var error)
+            ? Convert.ToString(error)
+            : "the IDE read back another " + string.Join(" and ", Values(miss, "parts")) + " than the import wrote";
 
         // Objects the IDE changed or deleted since the last sync, which the import
         // left so: their IDE text an earlier sync recorded (*older*) for each that
@@ -306,7 +311,9 @@ namespace Cts.Cli
             if (readBack.Count > 0)
             {
                 output["partial"] = true;
-                output["partial_reason"] = "the IDE did not read back the text written for " + string.Join(", ", readBack.Select(item => item["name"]));
+                // Each unapplied object names its own cause; this says what they share.
+                output["partial_reason"] = readBack.Count + " object(s) unapplied, " + string.Join(", ", readBack.Select(item => item["name"]))
+                    + ": their files stay out of the sync base, so cts compare lists them again";
                 if (call.Options.Params.ContainsKey("allow_unapplied"))
                 {
                     output["partial"] = false;
@@ -328,7 +335,7 @@ namespace Cts.Cli
         // did not let go (its guid among *unapplied*) stays out.
         static List<string> DeletedObjects(ImportWork work, ICollection<string> unapplied) =>
             work.Deleted.Select(item => item.Name).Concat(work.NativeDeletes.Select(item => item.Name)).Concat(work.ForcedDeletedNames).Concat(work.FolderDeletes.Select(Path.GetFileName))
-                .Concat(work.GoneMemberFolders.Where(folder => !unapplied.Contains(folder.Guid)).Select(folder => folder.Folder.Split('/').Last())).ToList();
+                .Concat(work.GoneMemberFolders.Where(folder => !unapplied.Contains(folder.Guid)).Select(folder => Path.GetFileNameWithoutExtension(folder.Path))).ToList();
 
         static string Refusal(CliCall call, IDictionary<string, object> data, IList<CompareRecord> changed)
         {
@@ -525,7 +532,8 @@ namespace Cts.Cli
 
         static string GuidKey(string guid) => guid.Trim().Trim('{', '}').ToLowerInvariant();
 
-        static void WriteText(CliCall call, string guid, StViewObject item)
+        // Writes *item*'s text to the IDE's object *guid*, whose text *ide* is (null for one this run made).
+        static void WriteText(CliCall call, string guid, StViewObject item, StViewObject ide)
         {
             var parameters = new Dictionary<string, object> { { "guid", guid } };
             // An action's declaration is its pragma line alone: it has no text to write.
@@ -533,7 +541,9 @@ namespace Cts.Cli
             // comes with a VAR block the file does not have.
             var declaration = StripPragma(item.Declaration);
             if (!string.IsNullOrEmpty(declaration) || item.IsAccessor) parameters["declaration"] = declaration ?? "";
-            if (item.Implementation != null) parameters["implementation"] = item.Implementation;
+            // A file without the implementation marker has an empty body, as export
+            // writes one, so the IDE's body goes; an abstract member has none to empty.
+            if (item.Implementation != null || ide?.Implementation != null) parameters["implementation"] = item.Implementation ?? "";
             if (parameters.Count > 1) call.Call("objects.settext", parameters);
         }
 
@@ -543,14 +553,22 @@ namespace Cts.Cli
             var reply = call.Call("objects.texts", new Dictionary<string, object> { { "guids", guids } });
             var records = reply.ContainsKey("objects") ? Items(reply["objects"]) : null;
             var byGuid = (records ?? Enumerable.Empty<IDictionary<string, object>>()).ToDictionary(item => Convert.ToString(item["guid"]), StringComparer.OrdinalIgnoreCase);
-            return writes.Where(pair => !byGuid.TryGetValue(pair.Guid, out var got)
-                || !SameText(StripPragma(pair.Item.Declaration), StripPragma(Convert.ToString(got.ContainsKey("declaration") ? got["declaration"] : null)))
-                || !SameText(pair.Item.Implementation, Convert.ToString(got.ContainsKey("implementation") ? got["implementation"] : null)))
-                .Select(pair => (IDictionary<string, object>)new Dictionary<string, object>
+            return writes.Select(pair => new { pair, Parts = DifferentParts(pair, byGuid.TryGetValue(pair.Guid, out var got) ? got : null) }).Where(write => write.Parts.Length > 0)
+                .Select(write => (IDictionary<string, object>)new Dictionary<string, object>
                 {
-                    { "guid", pair.Guid }, { "name", pair.Item.Path.LastOrDefault() }, { "path", pair.Item.File },
-                    { "parts", new[] { "declaration", "implementation" } },
+                    { "guid", write.pair.Guid }, { "name", write.pair.Item.Path.LastOrDefault() }, { "path", write.pair.Item.File },
+                    { "parts", write.Parts },
                 }).GroupBy(item => Convert.ToString(item["guid"]), StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToList();
+        }
+
+        // The parts of *write* the IDE's text *got* (null for none read back) holds otherwise.
+        static string[] DifferentParts(TextWrite write, IDictionary<string, object> got)
+        {
+            if (got == null) return new[] { "declaration", "implementation" };
+            var parts = new List<string>();
+            if (!SameText(StripPragma(write.Item.Declaration), StripPragma(Convert.ToString(got.ContainsKey("declaration") ? got["declaration"] : null)))) parts.Add("declaration");
+            if (!SameText(write.Item.Implementation, Convert.ToString(got.ContainsKey("implementation") ? got["implementation"] : null))) parts.Add("implementation");
+            return parts.ToArray();
         }
 
         static bool SameText(string left, string right) => string.Equals(StText.Lf(left).Trim(),

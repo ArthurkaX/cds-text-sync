@@ -71,6 +71,7 @@ namespace Cts.Agent.Tests
 
         // Two new files, and the IDE reads back the text of one: the other stays
         // out of the base, or the next sync would take the IDE's empty object for it.
+        // The text answer's one line of it says why.
         [Fact]
         public void A_new_file_the_IDE_did_not_take_stays_out_of_the_base()
         {
@@ -93,6 +94,10 @@ namespace Cts.Agent.Tests
                 throw new InvalidOperationException("unexpected agent call " + method);
             }));
             Assert.Equal("F_Lost", ((IEnumerable<object>)result["unapplied_objects"]).Cast<IDictionary<string, object>>().Single()["name"]);
+            var details = ImportCommand.Build(result).Details;
+            Assert.Equal(new[] { "unapplied F_Lost: the IDE read back another declaration and implementation than the import wrote" },
+                details.Where(line => line.StartsWith("unapplied ", StringComparison.Ordinal)));
+            Assert.DoesNotContain(details, line => line.Contains("read back", StringComparison.Ordinal) && !line.StartsWith("unapplied ", StringComparison.Ordinal));
             var listed = GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base");
             Assert.Contains("F_Good.st", listed);
             Assert.DoesNotContain("F_Lost.st", listed);
@@ -3199,7 +3204,8 @@ namespace Cts.Agent.Tests
         // Access rights copied from another kind's settings file (a GVL's
         // Modify right onto a method): the IDE takes them under the ids of its
         // own kind, so they stay unapplied, and the answer names the ids the
-        // IDE replaced and says that rights are per object kind.
+        // IDE replaced and says that rights are per object kind, once, as the
+        // cause on the object's text line.
         [Fact]
         public void Import_names_the_right_ids_the_IDE_replaced_in_access_rights_copied_from_another_object_kind()
         {
@@ -3224,8 +3230,11 @@ namespace Cts.Agent.Tests
             Assert.Contains(AccessProperty, error);
             Assert.Contains("Modify " + gvlModify + " as " + methodModify, error);
             Assert.Contains("per object kind", error);
-            Assert.Contains(ImportCommand.Build(result).Details, line => line.StartsWith("unapplied FB_Valve.M_Toggle: ", StringComparison.Ordinal)
+            var details = ImportCommand.Build(result).Details;
+            Assert.Single(details, line => line.StartsWith("unapplied FB_Valve.M_Toggle: ", StringComparison.Ordinal)
                 && line.Contains("Modify " + gvlModify + " as " + methodModify, StringComparison.Ordinal));
+            Assert.Single(details, line => line.Contains(gvlModify, StringComparison.Ordinal));
+            Assert.DoesNotContain(details, line => line.Contains("read back", StringComparison.Ordinal));
         }
 
         // *entry*'s access rights: Everyone may Modify, under the right id *right*, as CODESYS writes them.

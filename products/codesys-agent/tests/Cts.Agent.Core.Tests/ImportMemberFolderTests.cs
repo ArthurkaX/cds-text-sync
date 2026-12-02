@@ -258,7 +258,7 @@ namespace Cts.Agent.Tests
             if (withMember)
                 Assert.True(ide.Calls.FindIndex(call => call.StartsWith("objects.move ", StringComparison.Ordinal) && call.Contains(" guid=" + toggle + " ", StringComparison.Ordinal))
                     < ide.Calls.FindIndex(call => call.StartsWith("objects.delete ", StringComparison.Ordinal)));
-            Assert.Contains(names[0], ((System.Collections.IEnumerable)result["deleted_objects"]).Cast<object>().Select(Convert.ToString));
+            Assert.Contains("FB_Valve." + names[0], ((System.Collections.IEnumerable)result["deleted_objects"]).Cast<object>().Select(Convert.ToString));
             AssertInStep(ide);
         }
 
@@ -344,7 +344,8 @@ namespace Cts.Agent.Tests
         // deleted the member's file, or both files, so the import deletes the
         // member and the folder with it, not refusing for a member the disk
         // does not have, also when the IDE is unchanged since the last export
-        // and compare names no guid for a file the disk deleted.
+        // and compare names no guid for a file the disk deleted.  The answer
+        // names what it deleted as its dry run does, each by its file's name.
         [Theory]
         [InlineData(true, false)]
         [InlineData(true, true)]
@@ -359,8 +360,11 @@ namespace Cts.Agent.Tests
             ExportFrom(ide);
             File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.M_Toggle.xml"));
             if (withTheFolder) File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var dry = ideUnchanged ? RunOnUnchanged(ide, "import", "--dry-run") : RunOn(ide, "import", "--dry-run");
             var result = ideUnchanged ? RunOnUnchanged(ide, "import") : RunOn(ide, "import");
             Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Equal(((IEnumerable<object>)((IDictionary<string, object>)dry["objects"])["deleted"]).Cast<IDictionary<string, object>>().Select(row => Convert.ToString(row["name"])).OrderBy(name => name, StringComparer.Ordinal),
+                ((IEnumerable<object>)result["deleted_objects"]).Select(Convert.ToString).OrderBy(name => name, StringComparer.Ordinal));
             Assert.False(ide.Has(toggle));
             Assert.Equal(!withTheFolder, ide.Has(ServiceGuid));
             AssertInStep(ide);
@@ -509,8 +513,8 @@ namespace Cts.Agent.Tests
             }
             else
             {
-                Assert.Equal(new[] { "Old", "Service" }, Listed(dry, "deleted_objects"));
-                Assert.Contains("would delete Old in the IDE", lines);
+                Assert.Equal(new[] { "FB_Valve.Service", "FB_Valve.Service.Old" }, Listed(dry, "deleted_objects"));
+                Assert.Contains("would delete FB_Valve.Service.Old in the IDE", lines);
             }
             Assert.Empty((System.Collections.IEnumerable)((IDictionary<string, object>)dry["objects"])["ide_changed"]);
             Assert.False(((IDictionary<string, object>)dry["summary"]).ContainsKey("ide_changed"), Json.Pretty(dry));
@@ -718,6 +722,69 @@ namespace Cts.Agent.Tests
             Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
             Assert.True(ide.Has(ServiceGuid));
         }
+
+        // A folder's file whose name puts it inside the folder below a POU
+        // (FB_Valve.Service.New.xml) while the node above it it holds is the
+        // POU's: as for a native file whose object is named otherwise than
+        // the file, the import and its dry run refuse, naming the file and the
+        // one export would write, before anything changes, so no folder gets
+        // two files.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportRefusesAFolderFileBelowAPouWhoseNamePutsItElsewhereThanItsContent(bool serviceFileDeleted)
+        {
+            var ide = FixtureIde();
+            ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve"));
+            ExportFrom(ide);
+            var service = Path.Combine(ValveDirectory, "FB_Valve.Service.xml");
+            var text = File.ReadAllText(service);
+            Assert.Contains(">" + ide.GuidOf("FB_Valve") + "<", text);
+            File.WriteAllText(Path.Combine(ValveDirectory, "FB_Valve.Service.New.xml"),
+                text.Replace(ServiceGuid, "f0000000-0000-0000-0000-000000000002").Replace(">Service<", ">New<"));
+            if (serviceFileDeleted) File.Delete(service);
+            var dry = RunOn(ide, "import", "--dry-run");
+            Assert.True(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var failure = Assert.Throws<CliFailure>(() => RunOn(ide, "import"));
+            Assert.Equal(dry["refused"], failure.Message);
+            Assert.Contains("FB_Valve.Service.New.xml", failure.Message);
+            Assert.Contains("FB_Valve.New.xml", failure.Message);
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+            Assert.True(ide.Has(ServiceGuid));
+            Assert.False(File.Exists(Path.Combine(ValveDirectory, "FB_Valve.New.xml")));
+        }
+
+        // The disk emptied a POU's body, its implementation marker deleted with
+        // the lines, as export writes an empty body: the import empties the
+        // IDE's body, with --force as without, all of it applied; export then
+        // writes the file as it is and a second import has nothing to write.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportEmptiesTheBodyOfAPouWhoseFileHasNoImplementationMarker(bool force)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            ide.Reply("objects.settext", new Dictionary<string, object> { { "guid", valve }, { "implementation", "xOpen := xOpen;" } });
+            ExportFrom(ide);
+            var file = Path.Combine(ValveDirectory, "FB_Valve.st");
+            var exported = File.ReadAllText(file);
+            Assert.Contains("END_VAR\n" + StPragma.ImplementationMarker + "\nxOpen := xOpen;\nEND_FUNCTION_BLOCK", exported);
+            var emptied = exported.Replace(StPragma.ImplementationMarker + "\nxOpen := xOpen;\n", "");
+            File.WriteAllText(file, emptied);
+            var result = force ? RunOn(ide, "import", "--force") : RunOn(ide, "import");
+            Assert.False(result.ContainsKey("partial"), Json.Pretty(result));
+            Assert.Empty(((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>());
+            Assert.Equal("", Body(ide, valve));
+            AssertInStep(ide);
+            ExportFrom(ide);
+            Assert.Equal(emptied, File.ReadAllText(file));
+            RunOn(ide, "import");
+            Assert.DoesNotContain(ide.Calls, call => call.StartsWith("objects.settext ", StringComparison.Ordinal));
+        }
+
+        static string Body(SnapshotIde ide, string guid) => Convert.ToString(((IDictionary<string, object>)((IEnumerable<object>)ide.Reply("objects.texts",
+            new Dictionary<string, object> { { "guids", new object[] { guid } } })["objects"]).Single())["implementation"]);
 
         string ValveDirectory => Path.Combine(ViewFolder.Of(_root), "PLC_Stabur", "Plc Logic", "Application");
 

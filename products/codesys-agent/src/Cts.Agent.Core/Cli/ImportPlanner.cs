@@ -657,9 +657,17 @@ namespace Cts.Cli
                 }
                 // A folder below a POU goes below the POU the IDE has, this import makes or --force makes again.
                 foreach (var folder in _work.MemberFolders)
+                {
                     if (!_work.IdeByPath.ContainsKey(folder.Owner) && !_addedKeys.Contains(folder.Owner)
                         && !_work.ForcedCreateItems.Any(item => item.Key.Equals(folder.Owner, StringComparison.OrdinalIgnoreCase)))
                         return Refused(_call, _work.Data, "no IDE parent for new folder " + folder.Path + ": its POU " + folder.Owner + " is not in the IDE");
+                    // The file's content places the folder, so a file whose name puts it
+                    // elsewhere would get a second file, the one export writes, beside it.
+                    var exported = ProjectModel.BesideOwner(Path.ChangeExtension(At(_work.Parsed.Objects, folder.Owner).File, null).Replace('\\', '/'), folder.Folder.Split('/'));
+                    if (!exported.Equals(folder.Path, StringComparison.OrdinalIgnoreCase))
+                        return Refused(_call, _work.Data, folder.Path + ": by its Name and ParentSVNodeGuid it holds the folder " + folder.Folder + " of " + Path.GetFileName(folder.Owner)
+                            + ", whose file export names " + Path.GetFileName(exported) + ", not as the file; name the file so, or give it the ParentSVNodeGuid of the folder its name puts it in");
+                }
                 return null;
             }
 
