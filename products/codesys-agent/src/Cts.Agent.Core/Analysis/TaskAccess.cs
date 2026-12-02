@@ -33,6 +33,70 @@ namespace Cts.Analysis
             Moved = new List<string>(Moved), Away = new HashSet<string>(Away, StringComparer.Ordinal),
         };
 
+        // The folder of the task's application, with its slash
+        // ("Device/PLC Logic/Application/"), or "" when its file lies in none.
+        internal string Folder()
+        {
+            var configuration = File.LastIndexOf('/');
+            var application = configuration < 0 ? "" : File.Substring(0, configuration);
+            return application.Contains("/") ? application.Substring(0, application.LastIndexOf('/') + 1) : "";
+        }
+
+        // Every task object among the view's XML files (a PouList), in path order.
+        internal static List<PlcTask> Read(string root)
+        {
+            var tasks = new List<PlcTask>();
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return tasks;
+            foreach (var path in Directory.EnumerateFiles(root, "*.xml", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var relative = path.Substring(root.Length).Replace('\\', '/').TrimStart('/');
+                if (relative.Split('/').Reverse().Skip(1).Any(part => part.StartsWith(".", StringComparison.Ordinal))) continue;
+                string text;
+                try { text = System.IO.File.ReadAllText(path); }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { continue; }
+                if (!text.Contains("\"PouList\"")) continue;
+                var task = Parse(text, relative);
+                if (task != null) tasks.Add(task);
+            }
+            return tasks;
+        }
+
+        // The task object's XML: the fields beside its PouList, its name in
+        // MetaObject, its place in Path.
+        internal static PlcTask Parse(string text, string relative)
+        {
+            XElement document;
+            try { document = XElement.Parse(text); }
+            catch (XmlException) { return null; }
+            XElement Named(XElement holder, string name) => holder?.Elements().FirstOrDefault(element => (string)element.Attribute("Name") == name);
+            string Field(XElement holder, string name) => Named(holder, name)?.Value.Trim();
+            var list = document.DescendantsAndSelf().FirstOrDefault(element => (string)element.Attribute("Name") == "PouList");
+            if (list == null) return null;
+            var body = list.Parent;
+            var interval = Named(body, "Interval");
+            var time = Field(interval, "Time");
+            var path = Named(document, "Path")?.Elements().Select(element => element.Value).ToList();
+            var folder = relative.Contains("/") ? relative.Substring(0, relative.LastIndexOf('/')) : "";
+            var task = new PlcTask
+            {
+                Name = Field(Named(document, "MetaObject"), "Name") ?? System.IO.Path.GetFileNameWithoutExtension(relative),
+                Kind = Field(body, "Kindoftask"),
+                // "200" and "ms", or a literal of its own: t#10ms reads 10 ms,
+                // t#1s500ms stays as written.
+                Interval = string.IsNullOrEmpty(time) ? null : time.Contains("#") ? Literal.Replace(time.Trim(), m => m.Groups["n"].Value + " " + m.Groups["unit"].Value.ToLowerInvariant()) : (time + " " + Field(interval, "Unit")).Trim(),
+                Event = Field(body, "Event"),
+                // The application the task belongs to: its object path
+                // without the Task Configuration, else its folder's parent.
+                Application = path != null && path.Count > 1 ? string.Join("/", path.Take(path.Count - 1)) : folder.Contains("/") ? folder.Substring(0, folder.LastIndexOf('/')) : "",
+                File = relative,
+                Priority = int.TryParse(Field(body, "Priority"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var priority) ? priority : (int?)null,
+            };
+            task.Programs.AddRange(list.Descendants().Where(element => (string)element.Attribute("Name") == "Name").Select(element => element.Value.Trim()).Where(name => name.Length > 0));
+            return task;
+        }
+
+        static readonly Regex Literal = new Regex(@"^(?:T|TIME|LT|LTIME)#(?<n>\d+)(?<unit>ms|us|ns|s|m|h)$", RegexOptions.IgnoreCase);
+
         // "Fast (cyclic 10 ms, priority 1)".
         internal string Describe()
         {
@@ -280,8 +344,6 @@ namespace Cts.Analysis
     internal sealed class TaskAccess
     {
         readonly List<PlcTask> Tasks;
-        // The folders of the tasks' applications, the deepest first.
-        readonly List<string> _folders;
         readonly Snapshot _snapshot;
         readonly ExecutionGraph _graph;
         readonly GlobalAccessIndex _globals;
@@ -293,7 +355,7 @@ namespace Cts.Analysis
         List<SharedGlobal> _shared;
         List<TaskHazard> _hazards;
 
-        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals) : this(snapshot, graph, globals, new Dictionary<Unit, List<GlobalAccess>>(), null, Read(snapshot.Root)) { }
+        internal TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals) : this(snapshot, graph, globals, new Dictionary<Unit, List<GlobalAccess>>(), null, PlcTask.Read(snapshot.Root)) { }
 
         TaskAccess(Snapshot snapshot, ExecutionGraph graph, GlobalAccessIndex globals, Dictionary<Unit, List<GlobalAccess>> accesses, DisplayReads displays, List<PlcTask> tasks)
         {
@@ -303,7 +365,6 @@ namespace Cts.Analysis
             _accesses = accesses;
             _displays = displays ?? new DisplayReads(snapshot, graph, Accesses, (member, field) => Reach(member.Type, field ?? "").Item1);
             Tasks = tasks;
-            _folders = Tasks.Select(Folder).Where(folder => folder.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(folder => folder.Length).ToList();
             foreach (var task in Tasks)
             {
                 var queue = new Queue<string>();
@@ -596,8 +657,6 @@ namespace Cts.Analysis
             return !_snapshot.ByName(Snapshot.LastSegment(shape.Name)).Any(unit => Kinds.Type.Contains(unit.Kind) || Kinds.IsGlobals(unit.Kind));
         }
 
-        static readonly Regex Literal = new Regex(@"^(?:T|TIME|LT|LTIME)#(?<n>\d+)(?<unit>ms|us|ns|s|m|h)$", RegexOptions.IgnoreCase);
-
         static readonly Regex Extends = new Regex(@"\bEXTENDS\s+(?<name>[A-Za-z_][\w.]*)", RegexOptions.IgnoreCase);
 
         bool Stateful(Unit block, int depth)
@@ -743,17 +802,8 @@ namespace Cts.Analysis
         static string Program(Snapshot snapshot, PlcTask task, string name)
         {
             var named = snapshot.Units.Where(unit => unit.Kind == Kinds.Program && unit.Header.Success && unit.Header.Groups["name"].Value.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (named.Count > 1) named = named.Where(unit => unit.SourcePath.StartsWith(Folder(task), StringComparison.OrdinalIgnoreCase)).ToList();
+            if (named.Count > 1) named = named.Where(unit => unit.SourcePath.StartsWith(task.Folder(), StringComparison.OrdinalIgnoreCase)).ToList();
             return named.Count == 1 ? ExecutionGraph.Key(named[0].QualifiedName) : null;
-        }
-
-        // The folder of the task's application, with its slash
-        // ("Device/PLC Logic/Application/"), or "" when its file lies in none.
-        static string Folder(PlcTask task)
-        {
-            var configuration = task.File.LastIndexOf('/');
-            var application = configuration < 0 ? "" : task.File.Substring(0, configuration);
-            return application.Contains("/") ? application.Substring(0, application.LastIndexOf('/') + 1) : "";
         }
 
         // Whether the task can run the unit's code: code in an application's
@@ -761,8 +811,8 @@ namespace Cts.Analysis
         // any. Two applications may each have a PLC_PRG of their own.
         bool Runs(PlcTask task, Unit unit)
         {
-            var home = _folders.FirstOrDefault(folder => unit.SourcePath.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
-            return home == null || Folder(task).Equals(home, StringComparison.OrdinalIgnoreCase);
+            var home = _snapshot.Application(unit);
+            return home == null || task.Folder().Equals(home, StringComparison.OrdinalIgnoreCase);
         }
 
         // Each unit key a task reaches, with the name of that task.
@@ -797,61 +847,8 @@ namespace Cts.Analysis
         internal static Dictionary<string, List<string>> Roots(string root)
         {
             var roots = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            foreach (var task in Read(root).Where(task => task.Programs.Count > 0)) roots[task.Name] = task.Programs;
+            foreach (var task in PlcTask.Read(root).Where(task => task.Programs.Count > 0)) roots[task.Name] = task.Programs;
             return roots;
-        }
-
-        // Every task object among the view's XML files (a PouList), in path order.
-        internal static List<PlcTask> Read(string root)
-        {
-            var tasks = new List<PlcTask>();
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return tasks;
-            foreach (var path in Directory.EnumerateFiles(root, "*.xml", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.Ordinal))
-            {
-                var relative = path.Substring(root.Length).Replace('\\', '/').TrimStart('/');
-                if (relative.Split('/').Reverse().Skip(1).Any(part => part.StartsWith(".", StringComparison.Ordinal))) continue;
-                string text;
-                try { text = System.IO.File.ReadAllText(path); }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { continue; }
-                if (!text.Contains("\"PouList\"")) continue;
-                var task = Parse(text, relative);
-                if (task != null) tasks.Add(task);
-            }
-            return tasks;
-        }
-
-        // The task object's XML: the fields beside its PouList, its name in
-        // MetaObject, its place in Path.
-        internal static PlcTask Parse(string text, string relative)
-        {
-            XElement document;
-            try { document = XElement.Parse(text); }
-            catch (XmlException) { return null; }
-            XElement Named(XElement holder, string name) => holder?.Elements().FirstOrDefault(element => (string)element.Attribute("Name") == name);
-            string Field(XElement holder, string name) => Named(holder, name)?.Value.Trim();
-            var list = document.DescendantsAndSelf().FirstOrDefault(element => (string)element.Attribute("Name") == "PouList");
-            if (list == null) return null;
-            var body = list.Parent;
-            var interval = Named(body, "Interval");
-            var time = Field(interval, "Time");
-            var path = Named(document, "Path")?.Elements().Select(element => element.Value).ToList();
-            var folder = relative.Contains("/") ? relative.Substring(0, relative.LastIndexOf('/')) : "";
-            var task = new PlcTask
-            {
-                Name = Field(Named(document, "MetaObject"), "Name") ?? System.IO.Path.GetFileNameWithoutExtension(relative),
-                Kind = Field(body, "Kindoftask"),
-                // "200" and "ms", or a literal of its own: t#10ms reads 10 ms,
-                // t#1s500ms stays as written.
-                Interval = string.IsNullOrEmpty(time) ? null : time.Contains("#") ? Literal.Replace(time.Trim(), m => m.Groups["n"].Value + " " + m.Groups["unit"].Value.ToLowerInvariant()) : (time + " " + Field(interval, "Unit")).Trim(),
-                Event = Field(body, "Event"),
-                // The application the task belongs to: its object path
-                // without the Task Configuration, else its folder's parent.
-                Application = path != null && path.Count > 1 ? string.Join("/", path.Take(path.Count - 1)) : folder.Contains("/") ? folder.Substring(0, folder.LastIndexOf('/')) : "",
-                File = relative,
-                Priority = int.TryParse(Field(body, "Priority"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var priority) ? priority : (int?)null,
-            };
-            task.Programs.AddRange(list.Descendants().Where(element => (string)element.Attribute("Name") == "Name").Select(element => element.Value.Trim()).Where(name => name.Length > 0));
-            return task;
         }
     }
 }

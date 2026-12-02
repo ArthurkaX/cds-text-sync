@@ -92,7 +92,7 @@ namespace Cts.Analysis
         internal GlobalAccessIndex Globals => _globals ?? (_globals = new GlobalAccessIndex(Snapshot, Graph));
         internal Dictionary<string, EnumType> Enums => _enums ?? (_enums = EnumType.Read(Snapshot));
         internal TaskAccess Tasks => _tasks ?? (_tasks = new TaskAccess(Snapshot, Graph, Globals));
-        internal ProjectStructure Structure => _structure ?? (_structure = new ProjectStructure(Snapshot, Graph, Globals, TaskAccess.Read(Snapshot.Root)));
+        internal ProjectStructure Structure => _structure ?? (_structure = new ProjectStructure(Snapshot, Graph, Globals, PlcTask.Read(Snapshot.Root)));
 
         // The active rule's option: the configured value when it has the
         // declared type, else the declared default.

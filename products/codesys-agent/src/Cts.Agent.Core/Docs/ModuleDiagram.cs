@@ -154,7 +154,7 @@ namespace Cts.Docs
         {
             var built = snapshot.Built();
             var graph = new ExecutionGraph(built);
-            return new ProjectStructure(built, graph, new GlobalAccessIndex(built, graph), TaskAccess.Read(built.Root));
+            return new ProjectStructure(built, graph, new GlobalAccessIndex(built, graph), PlcTask.Read(built.Root));
         }
 
         // The folder *name* names: its name, or its path in the view.

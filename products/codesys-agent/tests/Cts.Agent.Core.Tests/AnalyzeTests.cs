@@ -168,10 +168,10 @@ namespace Cts.Agent.Tests
         public void A_task_object_names_its_programs_rhythm_and_application()
         {
             var file = Path.Combine(AppContext.BaseDirectory, "Golden", "ExportFixture", "expected", "PLC_Stabur", "Plc Logic", "Application", "Task Configuration", "Task.xml");
-            var task = TaskAccess.Parse(File.ReadAllText(file), "PLC_Stabur/Plc Logic/Application/Task Configuration/Task.xml");
+            var task = PlcTask.Parse(File.ReadAllText(file), "PLC_Stabur/Plc Logic/Application/Task Configuration/Task.xml");
             Assert.Equal("Task (cyclic 200 ms, priority 1)", task.Describe());
             // An interval written as a literal reads the same.
-            var literal = TaskAccess.Parse(File.ReadAllText(file).Replace("\"Time\" Type=\"string\">200<", "\"Time\" Type=\"string\">T#200MS<"), "PLC_Stabur/Plc Logic/Application/Task Configuration/Task.xml");
+            var literal = PlcTask.Parse(File.ReadAllText(file).Replace("\"Time\" Type=\"string\">200<", "\"Time\" Type=\"string\">T#200MS<"), "PLC_Stabur/Plc Logic/Application/Task Configuration/Task.xml");
             Assert.Equal("Task (cyclic 200 ms, priority 1)", literal.Describe());
             Assert.Equal("PLC_Stabur/PLC Logic/Application", task.Application);
             Assert.Equal(new[] { "MAIN" }, task.Programs);

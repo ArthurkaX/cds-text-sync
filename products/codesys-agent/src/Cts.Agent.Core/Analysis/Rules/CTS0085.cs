@@ -26,7 +26,7 @@ namespace Cts.Analysis.Rules
             // caller's application.
             string Callee(Unit caller, string key)
             {
-                var callee = Snapshot.Nearest(context.Snapshot.ByName(key).Where(nodes.ContainsKey), caller);
+                var callee = context.Snapshot.Nearest(context.Snapshot.ByName(key).Where(nodes.ContainsKey), caller);
                 return callee == null ? null : nodes[callee];
             }
             var edges = units.ToDictionary(pair => pair.Key,

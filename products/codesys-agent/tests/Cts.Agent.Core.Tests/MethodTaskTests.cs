@@ -199,5 +199,25 @@ namespace Cts.Agent.Tests
             show["FB_Show.st"] = sum.Replace("Peek := THIS^.st.x + THIS^.st.y;", "Peek := st.x + st.y;");
             Assert.Contains("'GVL.stOther'", Assert.Single(Find(show, "CTS0103")));
         }
+
+        [Fact]
+        public void A_method_that_maps_an_output_to_the_block_var_in_out_through_this_writes_what_the_instance_was_given()
+        {
+            var flag = ("FB_Out.st", "FUNCTION_BLOCK FB_Out\nVAR_IN_OUT\n    xOut : BOOL;\nEND_VAR\nVAR\n    fbTimer : TON;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n\n"
+                + "METHOD Update\n// --- implementation ---\nfbTimer(IN := TRUE, PT := T#1S, Q => THIS^.xOut);\nEND_METHOD\n");
+            var files = Files("    fb : FB_Out;\n", "fb(xOut := GVL.xFlag);\nGVL.xFlag := NOT GVL.xFlag;\n", "Fast.fb.Update();\n", flag);
+            files["GVL.st"] = files["GVL.st"].Replace("END_VAR", "    xFlag : BOOL;\nEND_VAR");
+            Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find(files)));
+        }
+
+        [Fact]
+        public void A_method_of_a_derived_block_writes_what_the_instance_gave_the_var_in_out_it_inherits()
+        {
+            var child = ("FB_Child.st", "FUNCTION_BLOCK FB_Child EXTENDS FB_Fill\n// --- implementation ---\nEND_FUNCTION_BLOCK\n\nMETHOD Reset\n// --- implementation ---\nTHIS^.aBuf[0] := 0;\nEND_METHOD\n");
+            var files = Files("    fbChild : FB_Child;\n", "fbChild(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n", "Fast.fbChild.Reset();\n", child);
+            Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find(files)));
+            files["FB_Child.st"] = files["FB_Child.st"].Replace("THIS^.aBuf[0] := 0;", "aBuf[0] := 0;");
+            Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find(files)));
+        }
     }
 }

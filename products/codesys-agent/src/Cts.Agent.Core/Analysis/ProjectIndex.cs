@@ -109,7 +109,7 @@ namespace Cts.Analysis
 
         // The program a name calls from the unit: of several of that name,
         // the one of the unit's application.
-        Unit Program(Unit unit, string name) => Snapshot.Nearest(_snapshot.Programs(name), unit);
+        Unit Program(Unit unit, string name) => _snapshot.Nearest(_snapshot.Programs(name), unit);
 
         // The global a path in the unit's code starts with: GVL.x(.member),
         // PROG.x(.member), a bare x(.member) of the unit's program, else of
@@ -258,9 +258,12 @@ namespace Cts.Analysis
             return found;
         }
 
-        // A method's or action's names include its block's or program's own.
+        // A method's or action's names include its block's or program's own,
+        // a block's those of the blocks it extends: a global of such a name
+        // is hidden there.
         HashSet<string> Locals(Unit unit) => _locals.TryGetValue(unit, out var known) ? known
-            : _locals[unit] = new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+            : _locals[unit] = new HashSet<string>(_snapshot.MembersSeenBy(unit).Concat(_graph.Family(_snapshot.InstanceOwner(unit) ?? unit).Skip(1).SelectMany(each => each.Members()))
+                .Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<Unit, HashSet<string>> _locals = new Dictionary<Unit, HashSet<string>>();
 
         // The parts of a parameter a use reaches, each once: those written
@@ -296,7 +299,7 @@ namespace Cts.Analysis
             var found = new List<Tuple<Unit, NamedPath, Use>>();
             var instance = Instance(unit, call.Instance);
             if (instance.Count == 0) return found;
-            foreach (var parameter in _snapshot.InstanceOwner(call.Member).VarBlocks.Where(block => block.Scope == "VAR_IN_OUT").SelectMany(block => block.Members).Where(member => member.Name.Length > 0))
+            foreach (var parameter in _graph.Family(_snapshot.InstanceOwner(call.Member)).SelectMany(each => each.VarBlocks).Where(block => block.Scope == "VAR_IN_OUT").SelectMany(block => block.Members).Where(member => member.Name.Length > 0))
             {
                 // What this instance was given, also by the code of a block
                 // on its path; a call in a block's code reaches what that
@@ -337,11 +340,12 @@ namespace Cts.Analysis
         }
 
         // The instance a path names, as keys: first its whole path from the
-        // program, GVL or code that declares its first part
-        // ("prg_main.linea.fbfill"), then from each block or structure on
-        // the way ("fb_line.fbfill"), as the code of that block names the
-        // one of whichever instance runs it; none when the path names no
-        // variable of the project.
+        // program, GVL or code that declares its first part (PRG_Main and
+        // "linea.fbfill"), then from each block or structure on the way
+        // (FB_Line and "fbfill"), as the code of that block names the one
+        // of whichever instance runs it; none when the path names no
+        // variable of the project. Each holder by its unit: two
+        // applications' programs of one name hold instances of their own.
         List<string> Instance(Unit unit, string path)
         {
             var parts = path.Split('.');
@@ -373,12 +377,12 @@ namespace Cts.Analysis
             var names = new List<string> { found?.Item1 };
             for (; found != null && next < parts.Length; next++)
             {
-                holder = _snapshot.ByName(Snapshot.LastSegment(found.Item2.Trim())).FirstOrDefault(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Struct);
+                holder = _snapshot.Nearest(_snapshot.ByName(Snapshot.LastSegment(found.Item2.Trim())).Where(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Struct), holder);
                 found = holder == null ? null : Snapshot.Fields(holder).FirstOrDefault(each => each.Item1.Equals(parts[next], StringComparison.OrdinalIgnoreCase));
                 holders.Add(holder);
                 names.Add(found?.Item1);
             }
-            return found == null ? new List<string>() : holders.Select((each, at) => ExecutionGraph.Key(each.QualifiedName + "." + string.Join(".", names.Skip(at)))).ToList();
+            return found == null ? new List<string>() : holders.Select((each, at) => each.Id + "\n" + ExecutionGraph.Key(string.Join(".", names.Skip(at)))).ToList();
         }
 
         // A variable path in implementation text: its names, where it
@@ -582,18 +586,19 @@ namespace Cts.Analysis
         // through an instance runs in the task of that call.
         Use Uses(Unit callee, Unit owner, string parameter) => Uses(callee, owner, parameter, new List<string>(), out _);
 
-        // The methods and actions of its block the code calls on its own
-        // instance, however deep.
+        // The methods and actions of its block and the blocks it extends the
+        // code calls on its own instance, however deep.
         IEnumerable<Unit> Own(Unit code)
         {
             var block = code.Kind == Kinds.FunctionBlock ? code : _snapshot.InstanceOwner(code);
             if (block == null) yield break;
+            var family = _graph.Family(block).ToList();
             var queue = new Queue<Unit>(new[] { code });
             var seen = new HashSet<Unit> { code };
             while (queue.Count > 0)
                 foreach (var key in _graph.OwnCalls(queue.Dequeue()))
                 {
-                    var next = _snapshot.ByName(key).FirstOrDefault(each => Kinds.IsCallable(each.Kind) && _snapshot.InstanceOwner(each) == block);
+                    var next = _snapshot.ByName(key).FirstOrDefault(each => Kinds.IsCallable(each.Kind) && family.Contains(_snapshot.InstanceOwner(each)));
                     if (next == null || !seen.Add(next)) continue;
                     yield return next;
                     queue.Enqueue(next);
@@ -602,13 +607,13 @@ namespace Cts.Analysis
 
         // Whether the path in the code names *owner*'s variable *parameter*:
         // in the owner's own code by its name, where THIS^ in a method names
-        // its block's instead; in a method or action of the block THIS^.x,
-        // or x where it declares no x of its own.
+        // its block's instead; in a method or action of the block or of a
+        // block it extends THIS^.x, or x where it declares no x of its own.
         bool Names(Unit code, Unit owner, NamedPath path, string parameter)
         {
             if (!path.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase)) return false;
             if (code == owner) return !path.Self || _snapshot.InstanceOwner(code) == null;
-            return _snapshot.InstanceOwner(code) == owner && (path.Self || !code.Members().Any(member => member.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase)));
+            return _graph.Family(owner).Contains(_snapshot.InstanceOwner(code)) && (path.Self || !code.Members().Any(member => member.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase)));
         }
 
         // The same, *walking* the callees asked about on the way here: what

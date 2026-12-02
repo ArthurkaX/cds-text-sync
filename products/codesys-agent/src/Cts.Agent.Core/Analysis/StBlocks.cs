@@ -95,8 +95,9 @@ namespace Cts.Analysis
         internal static bool AssignsAt(string text, int index) => AssignsHere.IsMatch(text, index);
 
         static readonly Regex LabelHere = new Regex(@"\G\s*=>");
-        // Read leftwards, ending where the name starts.
-        static readonly Regex OutputTarget = new Regex(@"=>\s*\G", RegexOptions.RightToLeft);
+        // Read leftwards, ending where the name starts, past THIS^. or
+        // SUPER^. (Q => THIS^.xOut).
+        static readonly Regex OutputTarget = new Regex(@"=>\s*(?:(?:THIS|SUPER)\s*\^\s*\.\s*)?\G", RegexOptions.RightToLeft | RegexOptions.IgnoreCase);
         static readonly Regex AddressTaken = new Regex(@"\bADR\s*\(\s*\G", RegexOptions.RightToLeft | RegexOptions.IgnoreCase);
 
         // Whether the name ending at end labels an argument ("label => target"): no read.

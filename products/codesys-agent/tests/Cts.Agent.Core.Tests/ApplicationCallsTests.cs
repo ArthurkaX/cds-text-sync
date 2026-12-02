@@ -35,6 +35,28 @@ namespace Cts.Agent.Tests
             return context.Active.Check(context).Select(finding => finding.Message).ToList();
         });
 
+        static List<string> Hazards(Dictionary<string, string> files, params (string task, string program, string application)[] tasks) => With(files, tasks, context =>
+        {
+            context.Active = RuleCatalog.All.Single(rule => rule.Id == "CTS0102");
+            return context.Active.Check(context).Select(finding => finding.Message).ToList();
+        });
+
+        [Fact]
+        public void An_unresolved_call_is_reported_in_the_application_that_makes_it_only()
+        {
+            var files = new Dictionary<string, string>
+            {
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nMissing();\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+            };
+            var found = With(files, new[] { ("Main1", "PLC_PRG", "App1"), ("Main2", "PLC_PRG", "App2") }, context =>
+            {
+                context.Active = RuleCatalog.All.Single(rule => rule.Id == "CTS0053");
+                return context.Active.Check(context).Select(finding => finding.Location.Path).ToList();
+            });
+            Assert.Equal(App1 + "PLC_PRG.st", Assert.Single(found));
+        }
+
         [Fact]
         public void A_recursion_runs_through_the_calls_of_one_application_not_through_a_same_named_program_of_another()
         {
@@ -141,6 +163,89 @@ namespace Cts.Agent.Tests
             Assert.Equal(new[] { "Aux1 TASK", "Main1 TASK", "GVL GVL" }, entries);
             Assert.DoesNotContain("Main2", mermaid);
             Assert.DoesNotContain("Other2", mermaid);
+        }
+
+        [Fact]
+        public void A_program_of_the_pou_pool_is_the_one_code_names_over_a_program_of_its_name_in_another_application()
+        {
+            const string shared = "PROGRAM PRG_Shared\nVAR\n    nCount : INT;\nEND_VAR\n// --- implementation ---\nnCount := 1;\n";
+            var files = new Dictionary<string, string>
+            {
+                ["PRG_Shared.st"] = shared,
+                [App1 + "PRG_Shared.st"] = shared,
+                [App2 + "Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nPRG_Shared.nCount := 2;\n",
+                [App2 + "Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nPRG_Shared();\n",
+            };
+            var found = Hazards(files, ("Main1", "PRG_Shared", "App1"), ("Fast2", "Fast", "App2"), ("Slow2", "Slow", "App2"));
+            Assert.Contains("'Fast2' (Fast) and 'Slow2' (PRG_Shared)", Assert.Single(found));
+        }
+
+        [Fact]
+        public void A_variable_handed_to_a_var_in_out_is_what_the_callee_of_the_caller_application_does_with_it()
+        {
+            const string quiet = "FUNCTION F_Work : BOOL\nVAR_IN_OUT\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\nF_Work := TRUE;\n";
+            const string writing = "FUNCTION F_Work : BOOL\nVAR_IN_OUT\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\naBuf[0] := 1;\n";
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n",
+                [App1 + "F_Work.st"] = quiet,
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+                [App2 + "F_Work.st"] = writing,
+                [App2 + "Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nF_Work(aBuf := GVL.aBuf);\n",
+                [App2 + "Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL.aBuf[0] := 2;\n",
+            };
+            var tasks = new[] { ("Main1", "PLC_PRG", "App1"), ("Fast2", "Fast", "App2"), ("Slow2", "Slow", "App2") };
+            Assert.Contains("'Fast2' (Fast) and 'Slow2' (Slow)", Assert.Single(Hazards(files, tasks)));
+            files[App1 + "F_Work.st"] = writing;
+            files[App2 + "F_Work.st"] = quiet;
+            Assert.Empty(Hazards(files, tasks));
+        }
+
+        [Fact]
+        public void A_method_called_through_an_instance_is_the_one_of_the_block_of_the_caller_application()
+        {
+            const string quiet = "FUNCTION_BLOCK FB_Fill\nVAR_IN_OUT\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n\nMETHOD Clear\n// --- implementation ---\n;\nEND_METHOD\n";
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n",
+                [App1 + "FB_Fill.st"] = quiet,
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+                [App2 + "FB_Fill.st"] = quiet.Replace("METHOD Clear\n// --- implementation ---\n;", "METHOD Clear\n// --- implementation ---\naBuf[0] := 0;"),
+                [App2 + "Fast.st"] = "PROGRAM Fast\nVAR\n    fb : FB_Fill;\nEND_VAR\n// --- implementation ---\nfb(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n",
+                [App2 + "Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nFast.fb.Clear();\n",
+            };
+            Assert.Contains("'Slow2' (Slow)", Assert.Single(Hazards(files, ("Main1", "PLC_PRG", "App1"), ("Fast2", "Fast", "App2"), ("Slow2", "Slow", "App2"))));
+        }
+
+        [Fact]
+        public void An_instance_of_a_program_reaches_what_the_program_of_the_caller_application_gave_it()
+        {
+            const string main = "PROGRAM PLC_PRG\nVAR\n    fb : FB_Fill;\nEND_VAR\n// --- implementation ---\nfb(aBuf := GVL.aBuf1);\n";
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    aBuf1 : ARRAY[0..9] OF INT;\n    aBuf2 : ARRAY[0..9] OF INT;\nEND_VAR\n",
+                ["FB_Fill.st"] = "FUNCTION_BLOCK FB_Fill\nVAR_IN_OUT\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n\nMETHOD Clear\n// --- implementation ---\naBuf[0] := 0;\nEND_METHOD\n",
+                [App1 + "PLC_PRG.st"] = main,
+                [App2 + "PLC_PRG.st"] = main.Replace("GVL.aBuf1", "GVL.aBuf2"),
+                [App2 + "Other.st"] = "PROGRAM Other\n// --- implementation ---\nGVL.aBuf1[0] := 1;\n",
+                [App2 + "Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nPLC_PRG.fb.Clear();\n",
+            };
+            Assert.Empty(Hazards(files, ("Main1", "PLC_PRG", "App1"), ("Main2", "PLC_PRG", "App2"), ("Other2", "Other", "App2"), ("Slow2", "Slow", "App2")));
+        }
+
+        [Fact]
+        public void A_folder_calls_the_pou_of_its_own_application_not_the_one_of_its_name_in_another()
+        {
+            var files = new Dictionary<string, string>
+            {
+                [App1 + "Main/PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nStep();\n",
+                [App1 + "Sub/Step.st"] = "PROGRAM Step\n// --- implementation ---\n;\n",
+                [App2 + "Main/PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nStep();\n",
+                [App2 + "Sub/Step.st"] = "PROGRAM Step\n// --- implementation ---\n;\n",
+            };
+            var calls = With(files, new[] { ("Main1", "PLC_PRG", "App1"), ("Main2", "PLC_PRG", "App2") }, context => context.Structure.References()
+                .Where(reference => reference.Kind == FolderReference.Call).Select(reference => reference.From.SourcePath + " " + reference.To.SourcePath).OrderBy(each => each, StringComparer.Ordinal).ToList());
+            Assert.Equal(new[] { App1 + "Main/PLC_PRG.st " + App1 + "Sub/Step.st", App2 + "Main/PLC_PRG.st " + App2 + "Sub/Step.st" }, calls);
         }
     }
 }

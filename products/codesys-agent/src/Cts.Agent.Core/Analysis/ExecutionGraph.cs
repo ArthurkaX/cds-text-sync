@@ -82,7 +82,7 @@ namespace Cts.Analysis
         internal List<Tuple<Unit, VarMember>> Bare(string name, Unit unit)
         {
             if (!_bare.TryGetValue(Key(name), out var declared)) return new List<Tuple<Unit, VarMember>>();
-            var near = Snapshot.Nearby(declared.Select(each => each.Item1).Distinct(), unit);
+            var near = _snapshot.Nearby(declared.Select(each => each.Item1).Distinct(), unit);
             return declared.Where(each => near.Contains(each.Item1)).ToList();
         }
 
@@ -125,9 +125,9 @@ namespace Cts.Analysis
             // A property's use has no arguments.
             foreach (var site in sites.Where(site => site.Item3.EndsWith("(", StringComparison.Ordinal)))
             {
-                var callee = _snapshot.ByName(site.Item1).FirstOrDefault(found => Kinds.IsCallable(found.Kind));
+                var callee = _snapshot.Nearest(_snapshot.ByName(site.Item1).Where(found => Kinds.IsCallable(found.Kind)), unit);
                 if (callee == null) continue;
-                var parameters = callee.VarBlocks.Where(block => block.Scope == "VAR_INPUT" || block.Scope == "VAR_IN_OUT")
+                var parameters = Family(callee).SelectMany(each => each.VarBlocks).Where(block => block.Scope == "VAR_INPUT" || block.Scope == "VAR_IN_OUT")
                     .SelectMany(block => block.Members.Select(member => Tuple.Create(member.Name, block.Scope == "VAR_IN_OUT", block.Constant))).ToList();
                 var opening = site.Item2 - unit.Body.Base + site.Item3.Length - 1;
                 var close = StCalls.Close(text, opening);
@@ -157,7 +157,7 @@ namespace Cts.Analysis
         {
             foreach (var site in CallSites(unit))
             {
-                var member = _snapshot.ByName(site.Item1).FirstOrDefault(found => found.Kind == Kinds.Method || found.Kind == Kinds.Action || found.Kind == Kinds.PropertyGet || found.Kind == Kinds.PropertySet);
+                var member = _snapshot.Nearest(_snapshot.ByName(site.Item1).Where(found => found.Kind == Kinds.Method || found.Kind == Kinds.Action || found.Kind == Kinds.PropertyGet || found.Kind == Kinds.PropertySet), unit);
                 if (member == null || _snapshot.InstanceOwner(member)?.Kind != Kinds.FunctionBlock) continue;
                 if (!Through(site.Item3)) continue;
                 var called = Called(site.Item3);
@@ -346,11 +346,11 @@ namespace Cts.Analysis
         string Accessor(string block, string property, bool set) => Resolve(block + "." + property + (set ? ".set" : ".get"));
 
         // The program a name calls from the unit, of several the one of its application.
-        Unit Program(string name, Unit unit) => Snapshot.Nearest(_snapshot.Programs(name), unit);
+        Unit Program(string name, Unit unit) => _snapshot.Nearest(_snapshot.Programs(name), unit);
 
         // The function block or structure a type names, seen from the unit.
         Unit Block(string type, Unit unit) =>
-            Snapshot.Nearest(_snapshot.ByName(Snapshot.LastSegment(type)).Where(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Struct), unit);
+            _snapshot.Nearest(_snapshot.ByName(Snapshot.LastSegment(type)).Where(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Struct), unit);
 
         // The type of member name of the program, function block, the blocks
         // it extends, or structure.
@@ -361,14 +361,16 @@ namespace Cts.Analysis
         // bare call to a method or action of its own resolves.
         IEnumerable<string> Scopes(Unit block) => Family(block).Select(each => each.QualifiedName);
 
-        IEnumerable<Unit> Family(Unit block)
+        // A function block and the blocks it extends, nearest first; any
+        // other unit alone.
+        internal IEnumerable<Unit> Family(Unit block)
         {
             var seen = new HashSet<string>();
             for (var current = block; current != null && seen.Add(Key(current.QualifiedName));)
             {
                 yield return current;
                 var extends = ExtendsName.Match(current.Declaration ?? "");
-                current = extends.Success ? _snapshot.ByName(Snapshot.LastSegment(extends.Groups[1].Value)).FirstOrDefault(unit => unit.Kind == Kinds.FunctionBlock) : null;
+                current = extends.Success ? _snapshot.Nearest(_snapshot.ByName(Snapshot.LastSegment(extends.Groups[1].Value)).Where(unit => unit.Kind == Kinds.FunctionBlock), current) : null;
             }
         }
 

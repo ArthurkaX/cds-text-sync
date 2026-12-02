@@ -83,13 +83,10 @@ namespace Cts.Analysis
                 if (unit.Kind != Kinds.Unknown && unit.OwnerName == null) _sizes[folder] = (_sizes.TryGetValue(folder, out var count) ? count : 0) + 1;
             }
 
-            var units = new Dictionary<string, Unit>(StringComparer.Ordinal);
-            foreach (var unit in snapshot.Units.Where(unit => unit.Kind != Kinds.Unknown))
-                if (!units.ContainsKey(ExecutionGraph.Key(unit.QualifiedName))) units[ExecutionGraph.Key(unit.QualifiedName)] = unit;
             foreach (var unit in snapshot.Units.Where(unit => unit.Kind != Kinds.Unknown && !Kinds.IsGlobals(unit.Kind)))
             {
                 foreach (var site in graph.CallSites(unit))
-                    if (units.TryGetValue(site.Item1, out var callee)) Add(snapshot, unit, callee, FolderReference.Call, callee.Display(), site.Item2);
+                    if (snapshot.Nearest(snapshot.ByName(site.Item1).Where(each => each.Kind != Kinds.Unknown), unit) is Unit callee) Add(snapshot, unit, callee, FolderReference.Call, callee.Display(), site.Item2);
                 // GVL.x, and PROG.x, PROG.fbAxis(), PROG.fbAxis.Stop(): another program's variable.
                 foreach (var access in globals.AccessesFor(unit))
                     if (access.Global.Kind == Kinds.Program) Add(snapshot, unit, access.Global, FolderReference.Variable, access.Global.Display() + "." + access.Member.Name, access.Offset);
