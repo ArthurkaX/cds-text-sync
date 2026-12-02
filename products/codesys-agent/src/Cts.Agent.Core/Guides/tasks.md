@@ -38,13 +38,13 @@ move FB_Log=TaskFast: fixes 2, adds 0; from TaskSlow to TaskFast: runs every 2 m
 
 A `[WARN]` line (`warning` in `--json`, orange in `cts diagram view`) marks a move that may not suit the code:
 
+- **Less urgent at the same pace.** At a lower priority (a higher number) and the same interval, the code now waits for the tasks it used to hold up: it runs after them, and how much later varies.
+- **More urgent.** At a higher priority (a lower number) the code now holds up the tasks it used to wait for.
 - **Twice as often or more.** The code runs more often and lengthens the fast task's cycle. Heavy code (string building, logging, socket calls, a loop over an array) does not belong in a 1 ms task.
 - **Half as often or less.** The code reacts later. A safety or motion signal does not belong in a 100 ms task.
 - **Another kind of task.** A cyclic task and a freewheeling or event task run the code at paces that cannot be compared.
-- **More urgent.** At a higher priority (a lower number) the code now holds up the tasks it used to wait for.
-- **Less urgent at the same pace.** At a lower priority (a higher number) and the same interval, the code now waits for the tasks it used to hold up: it runs after them, and how much later varies.
 
-Moves that add nothing come first. Among those, the most fixed come first, then the least change of rhythm, then the least code moved. A move that another one does with less code is left out when that other one changes the rhythm no more in any way: no kind of warning the first lacks, no larger change of interval and no more priority steps. The best move is often between two tasks of the same interval, warned of or not: two 2 ms tasks at different priorities that share half their globals are one task in practice. The answer ends with a move to draw: the first of the ten shown with no `[WARN]`, else the first.
+Moves that add nothing come first. Among those, the most fixed come first, then the mildest warning, then the least change of rhythm, then the least code moved. The warnings above go from mild to grave; a change of interval weighs more the larger it is (twice is milder than 25 times, slower as faster), and two warnings on one move add up. A move that another one does with less code is left out when that other one changes the rhythm no more in any way: no kind of warning the first lacks, no larger change of interval and no more priority steps. The best move is often between two tasks of the same interval, warned of or not: two 2 ms tasks at different priorities that share half their globals are one task in practice. The answer ends with a move to draw: of the ten shown, the one with the mildest warning (one with none if there is one), the first of equals.
 
 Only the hazards `cts analyze` reports count. One that the baseline, a suppression, a `cts:ignore-file` directive or the configuration hides gets no move and is not in `fixes N`, and a hazard a move would make that the configuration or a directive would hide is not in `adds M`.
 

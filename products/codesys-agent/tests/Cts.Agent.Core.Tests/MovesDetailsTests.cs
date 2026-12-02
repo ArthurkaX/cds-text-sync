@@ -10,7 +10,7 @@ namespace Cts.Agent.Tests
 {
     // `cts diagram tasks --moves` in detail: a less urgent task at the same
     // pace is warned of, a program code calls runs where it is called, the
-    // hint draws a move with nothing to warn of, and a hazard the rules do
+    // hint draws the move with the mildest warning, and a hazard the rules do
     // not report is not counted as fixed.
     public class MovesDetailsTests
     {
@@ -140,7 +140,7 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
-        public void When_every_move_is_warned_of_the_hint_draws_the_first()
+        public void The_hint_draws_the_first_move_when_it_is_the_mildest()
         {
             var files = new Dictionary<string, string>
             {
@@ -162,6 +162,57 @@ namespace Cts.Agent.Tests
                 Assert.Equal(2, lines.Count(line => line.Contains("[WARN]")));
                 Assert.StartsWith("move Fast=TaskSlow: ", lines.First(line => line.StartsWith("move ", StringComparison.Ordinal)));
                 Assert.Equal("draw one before and after: cts diagram tasks --move Fast=TaskSlow", lines.Last(line => line.Length > 0));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void A_warning_weighs_by_what_it_is_about_and_two_add_up()
+        {
+            double Of(PlcTask from, PlcTask to) => Move(from, to).Severity();
+            var none = Of(Cyclic("TaskA", "2 ms", 3), Cyclic("TaskB", "2 ms", 3));
+            var later = Of(Cyclic("TaskA", "2 ms", 1), Cyclic("TaskB", "2 ms", 5));
+            var urgent = Of(Cyclic("TaskA", "2 ms", 5), Cyclic("TaskB", "2 ms", 1));
+            var twice = Of(Cyclic("TaskA", "10 ms", 2), Cyclic("TaskB", "20 ms", 2));
+            var half = Of(Cyclic("TaskA", "20 ms", 2), Cyclic("TaskB", "10 ms", 2));
+            var many = Of(Cyclic("TaskA", "50 ms", 2), Cyclic("TaskB", "2 ms", 2));
+            var hundred = Of(Cyclic("TaskA", "2 ms", 2), Cyclic("TaskB", "200 ms", 2));
+            var kind = Of(Cyclic("TaskA", "2 ms", 2), new PlcTask { Name = "TaskB", Kind = "Freewheeling", Priority = 2 });
+            Assert.Equal(0, none);
+            Assert.True(none < later && later < urgent && urgent < twice && twice < many && many < hundred && hundred < kind);
+            Assert.Equal(twice, half);
+            // Twice as often and more urgent: both weigh.
+            Assert.Equal(twice + urgent, Of(Cyclic("TaskA", "20 ms", 5), Cyclic("TaskB", "10 ms", 1)));
+        }
+
+        [Fact]
+        public void When_every_move_is_warned_of_the_hint_draws_the_mildest_of_those_shown()
+        {
+            // Fast=TaskSlow fixes most but halves the pace; Peer=TaskSlow fixes one, only less
+            // urgent at the same pace, milder than Slow=TaskPeer, more urgent.
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    a : INT;\n    b : INT;\n    c : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL.a := 1;\nGVL.b := 1;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL.a := 2;\nGVL.b := 2;\nGVL.c := 2;\n",
+                ["Peer.st"] = "PROGRAM Peer\n// --- implementation ---\nGVL.c := 3;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 2, 20, "Slow");
+                Task(view, "TaskPeer", 1, 20, "Peer");
+            });
+            try
+            {
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                var lines = output.Replace("\r\n", "\n").Split('\n');
+                var moves = lines.Where(line => line.StartsWith("move ", StringComparison.Ordinal)).ToList();
+                Assert.Equal(moves.Count, lines.Count(line => line.Contains("[WARN]")));
+                Assert.StartsWith("move Fast=TaskSlow: fixes 2, adds 0", moves[0]);
+                Assert.Contains(moves, line => line.StartsWith("move Peer=TaskSlow: fixes 1, adds 0", StringComparison.Ordinal));
+                Assert.Equal("draw one before and after: cts diagram tasks --move Peer=TaskSlow", lines.Last(line => line.Length > 0));
             }
             finally { Directory.Delete(root, true); }
         }

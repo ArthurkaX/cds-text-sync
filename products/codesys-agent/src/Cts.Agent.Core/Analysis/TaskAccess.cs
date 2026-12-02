@@ -166,12 +166,19 @@ namespace Cts.Analysis
         // the same pace makes it wait for the tasks it held up.
         internal string Warning()
         {
-            var reasons = Reasons().Values.ToList();
+            var reasons = Reasons().Values.Select(reason => reason.Item1).ToList();
             return reasons.Count == 0 ? null : string.Join("; ", reasons);
         }
 
-        // Each thing Warning says, by what it is about.
-        Dictionary<Change, string> Reasons()
+        // How much what Warning says weighs, 0 for nothing: less urgent at
+        // the same pace 1, more urgent 2, an interval changed by a factor
+        // 2 plus the factor's power of two (3 for twice, near 7 for 25
+        // times), another kind of task 10, since its pace is not known.
+        // Several add up: each is one more thing the code has to bear.
+        internal double Severity() => Reasons().Values.Sum(reason => reason.Item2);
+
+        // Each thing Warning says and its weight, by what it is about.
+        Dictionary<Change, Tuple<string, double>> Reasons()
         {
             var faster = 1.0;
             var slower = 1.0;
@@ -191,12 +198,12 @@ namespace Cts.Analysis
                 urgent |= To.Priority < from.Priority;
                 later |= To.Priority > from.Priority && (was.HasValue && was == now || !was.HasValue && Known(from) && Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase));
             }
-            var reasons = new Dictionary<Change, string>();
-            if (faster >= 2) reasons[Change.Faster] = "runs " + Times(faster) + " as often: its run time weighs on " + To.Name + "'s " + To.Interval + " cycle";
-            if (slower >= 2) reasons[Change.Slower] = "runs " + Times(slower) + " less often: it reacts that much later";
-            if (other != null) reasons[Change.Kind] = "runs in a " + Kind(To) + " task instead of a " + other + " one: how often it runs changes";
-            if (urgent) reasons[Change.Urgent] = "more urgent: it now holds up the tasks it waited for";
-            if (later) reasons[Change.Later] = "less urgent at the same pace: it now waits for the tasks it held up";
+            var reasons = new Dictionary<Change, Tuple<string, double>>();
+            if (faster >= 2) reasons[Change.Faster] = Tuple.Create("runs " + Times(faster) + " as often: its run time weighs on " + To.Name + "'s " + To.Interval + " cycle", 2 + Math.Log(faster, 2));
+            if (slower >= 2) reasons[Change.Slower] = Tuple.Create("runs " + Times(slower) + " less often: it reacts that much later", 2 + Math.Log(slower, 2));
+            if (other != null) reasons[Change.Kind] = Tuple.Create("runs in a " + Kind(To) + " task instead of a " + other + " one: how often it runs changes", 10.0);
+            if (urgent) reasons[Change.Urgent] = Tuple.Create("more urgent: it now holds up the tasks it waited for", 2.0);
+            if (later) reasons[Change.Later] = Tuple.Create("less urgent at the same pace: it now waits for the tasks it held up", 1.0);
             return reasons;
         }
 
@@ -209,13 +216,12 @@ namespace Cts.Analysis
         {
             var mine = Shift();
             var theirs = other.Shift();
-            return !Reasons().Keys.Except(other.Reasons().Keys).Any() && mine.Item2 <= theirs.Item2 && mine.Item3 <= theirs.Item3;
+            return !Reasons().Keys.Except(other.Reasons().Keys).Any() && mine.Item1 <= theirs.Item1 && mine.Item2 <= theirs.Item2;
         }
 
-        // How far the move shifts the code's rhythm, the least first: a
-        // warning, then the factor its interval changes by, then the
-        // priority steps.
-        internal Tuple<bool, double, int> Shift()
+        // How far the move shifts the code's rhythm: the factor its interval
+        // changes by, then the priority steps.
+        internal Tuple<double, int> Shift()
         {
             var factor = 0.0;
             var steps = 0;
@@ -226,7 +232,7 @@ namespace Cts.Analysis
                 factor = Math.Max(factor, was > 0 && now > 0 ? Math.Abs(Math.Log(now.Value / was.Value)) : Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase) ? 0 : double.MaxValue);
                 steps = Math.Max(steps, Math.Abs((To.Priority ?? 0) - (from.Priority ?? 0)));
             }
-            return Tuple.Create(Reasons().Count > 0, factor, steps);
+            return Tuple.Create(factor, steps);
         }
 
         // "every 10 ms", "on event bStart", "freewheeling", or "".
@@ -344,8 +350,8 @@ namespace Cts.Analysis
         // accesses, else the nearest programs and blocks the task runs that
         // call the function, method or action with them, and the programs of
         // a task's list the task runs. Those that add none first,
-        // the most taken away first, then the least change of rhythm, then
-        // the least code moved; a move another does with less code, fixing as
+        // the most taken away first, then the least weighty warning (see
+        // TaskMove.Severity), the least change of rhythm, the least code moved; a move another does with less code, fixing as
         // much, adding no more and changing the rhythm no more in any way
         // (warning, interval, priority), is left out.
         // A hazard only a function's calls make, from programs and blocks
@@ -389,8 +395,9 @@ namespace Cts.Analysis
                 }
             }
             var shifts = moves.ToDictionary(move => move, move => move.Shift());
+            var severities = moves.ToDictionary(move => move, move => move.Severity());
             moves = moves.OrderBy(move => move.Added.Count > 0).ThenByDescending(move => move.Fixed.Count - move.Added.Count)
-                .ThenBy(move => shifts[move].Item1).ThenBy(move => shifts[move].Item2).ThenBy(move => shifts[move].Item3).ThenBy(move => move.Taken)
+                .ThenBy(move => severities[move]).ThenBy(move => shifts[move].Item1).ThenBy(move => shifts[move].Item2).ThenBy(move => move.Taken)
                 .ThenBy(move => move.Code, StringComparer.OrdinalIgnoreCase).ThenBy(move => move.Task, StringComparer.OrdinalIgnoreCase).ToList();
             IEnumerable<string> Keys(List<TaskHazard> hazards) => hazards.Select(hazard => hazard.Key);
             return moves.Where(move => !moves.Any(other => other.Taken < move.Taken && other.Calmer(move)

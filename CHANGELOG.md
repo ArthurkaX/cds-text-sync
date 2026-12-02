@@ -12,7 +12,7 @@ All notable changes to this project will be documented in this file.
 - `cts diagram tasks --moves` warns of a move into a task of the same interval and a lower priority too: the code now waits for the tasks it held up. Of two moves warned of in different ways (one more urgent, the other less), neither leaves the other out any more.
 - A program that code calls rather than a task's list runs in its caller's task, as a function does: `--moves` proposes the program or block that calls it instead, and `--move` refuses it.
 - `fixes N` counts only the hazards `cts analyze` reports: one the baseline, a suppression, a `cts:ignore-file` directive or the configuration hides gets no move, and `adds N` leaves out a new hazard the configuration or a directive would hide, so such a move is no longer dropped. The same goes for the moves in `cts diagram view` and for `--moves` after `--move`.
-- The "draw one before and after" line names the first move shown without `[WARN]` when there is one.
+- Among moves that fix as much, `--moves` and the view's Tasks tab put the one with the milder warning first: less urgent at the same pace, then more urgent, then a change of interval, the larger the graver (twice before 25 times), then another kind of task; two warnings on one move add up. The "draw one before and after" line names the shown move with the mildest warning, one with none if there is one.
 
 ### Version 4.1.5 (2026-12-02)
 

@@ -168,12 +168,6 @@ namespace Cts.Docs
             return entries;
         }
 
-        // The moves of a program or block to another task that leave fewer
-        // hazards, the best first: what each fixes and adds, in the words of
-        // the rules, and what it does to the code's rhythm.
-        // Only the hazards the rules report count: see TaskAccess.Moves.
-        internal static List<object> Moves(TaskAccess access, Func<TaskHazard, bool> hidden) => access.Moves(hidden).Select(move => (object)Entry(move)).ToList();
-
         // One move: the tasks it leaves and the one it goes to, how often and
         // how urgently the code runs there, with a warning when that may not
         // suit it, and, once weighed, what it fixes and adds.

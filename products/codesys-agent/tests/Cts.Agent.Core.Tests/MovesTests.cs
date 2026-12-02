@@ -65,8 +65,9 @@ namespace Cts.Agent.Tests
             }, files, access => (access.Moves(hazard => false).Select(move => move + " " + move.Fixed.Count + "/" + move.Added.Count).ToList(),
                 new[] { "FB_Log.Save", "F_Bump" }.Select(code => Assert.Throws<InvalidOperationException>(() => access.With(new[] { TaskMove.Parse(code + "=TaskFast") })).Message).ToList()));
             // The block that calls them, not Save or F_Bump; Slow does as much with more code and
-            // no calmer, Fast with more code but warned of in another way.
-            Assert.Equal(new[] { "FB_Log=TaskFast 2/0", "Fast=TaskSlow 2/0" }, moves);
+            // no calmer. Fast moves more code but first: only half as often weighs less than twice
+            // as often and more urgent.
+            Assert.Equal(new[] { "Fast=TaskSlow 2/0", "FB_Log=TaskFast 2/0" }, moves);
             Assert.Equal(new[]
             {
                 "FB_Log.Save is a method: it runs in the task of the code that calls it; move a program or function block that calls it",
@@ -110,16 +111,17 @@ namespace Cts.Agent.Tests
                 Task(root, "TaskMotion", "Cyclic", 1, "T#200ms", "Motion");
                 Task(root, "TaskComm", "Cyclic", 5, "T#200ms", "Comm");
             }, files, access => access.Moves(hazard => false).Select(TaskDiagram.Entry).ToList());
-            // Both are warned of, each in its own way: the one that moves less code first.
-            Assert.Equal(new object[] { "Comm=TaskMotion", "Motion=TaskComm" }, entries.Select(entry => entry["move"]));
-            Assert.Equal("TaskComm", entries[0]["from"]);
-            Assert.Equal("TaskMotion", entries[0]["to"]);
-            Assert.Equal("runs every 200 ms as now, priority 1 instead of 5", entries[0]["rhythm"]);
-            Assert.Equal("more urgent: it now holds up the tasks it waited for", entries[0]["warning"]);
-            Assert.Equal(new[] { "CTS0102 'GVL.nCount' written by 'TaskMotion' and 'TaskComm'" }, (List<string>)entries[0]["fixed"]);
-            Assert.Empty((List<string>)entries[0]["new"]);
-            Assert.Equal("runs every 200 ms as now, priority 5 instead of 1", entries[1]["rhythm"]);
-            Assert.StartsWith("less urgent at the same pace", (string)entries[1]["warning"]);
+            // Both are warned of, each in its own way: the milder first, less
+            // urgent at the same pace before more urgent, though it moves more code.
+            Assert.Equal(new object[] { "Motion=TaskComm", "Comm=TaskMotion" }, entries.Select(entry => entry["move"]));
+            Assert.Equal("runs every 200 ms as now, priority 5 instead of 1", entries[0]["rhythm"]);
+            Assert.StartsWith("less urgent at the same pace", (string)entries[0]["warning"]);
+            Assert.Equal("TaskComm", entries[1]["from"]);
+            Assert.Equal("TaskMotion", entries[1]["to"]);
+            Assert.Equal("runs every 200 ms as now, priority 1 instead of 5", entries[1]["rhythm"]);
+            Assert.Equal("more urgent: it now holds up the tasks it waited for", entries[1]["warning"]);
+            Assert.Equal(new[] { "CTS0102 'GVL.nCount' written by 'TaskMotion' and 'TaskComm'" }, (List<string>)entries[1]["fixed"]);
+            Assert.Empty((List<string>)entries[1]["new"]);
         }
     }
 }

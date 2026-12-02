@@ -77,8 +77,9 @@ namespace Cts.Cli
                     + "TASK alone among its application's tasks, against the project as it is (or as --since has it); --moves lists the moves "
                     + "of code that makes a hazard cts analyze reports (the program or function block with the access, else the nearest that calls the function, "
                     + "method or action with it, or the task's program) to another task of that hazard which leave fewer such hazards: those that "
-                    + "add none first, then the most fixed, then the least change of rhythm, then the least code moved, each with what it "
-                    + "fixes and adds, and last a move to draw, the first with nothing to warn of. CODE is a program of a task's list (it goes into TASK's list) or a function block (a program of TASK calls its "
+                    + "add none first, then the most fixed, then the mildest warning (less urgent at the same pace, more urgent, a change of interval "
+                    + "the graver the larger, another kind of task; two add up), then the least change of rhythm, then the least code moved, each with what it "
+                    + "fixes and adds, and last a move to draw, the shown one with the mildest warning. CODE is a program of a task's list (it goes into TASK's list) or a function block (a program of TASK calls its "
                     + "instances); it moves with all it calls, for every instance. A function, method or action, or a program no task lists, runs in the task of the code "
                     + "that calls it, so it is never CODE. Each move says how often and how urgently the code runs before and after "
                     + "(runs every 2 ms instead of 50 ms, priority 1 instead of 10) and warns when TASK runs it twice as often or more, half as "
@@ -148,8 +149,11 @@ namespace Cts.Cli
             if (options.Params.ContainsKey("moves"))
             {
                 if (name != null || since != null) throw Failure("tasks", "--moves takes no NAME and no --since: it weighs every hazard of the project as it is");
-                var found = TaskDiagram.Moves(now, Hidden(workspace, snapshot, current, "tasks"));
-                return Moved(new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count, ["moves"] = found, ["project_view"] = workspace.View }, moves);
+                var found = now.Moves(Hidden(workspace, snapshot, current, "tasks"));
+                var listed = new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count, ["moves"] = found.Select(move => (object)TaskDiagram.Entry(move)).ToList(), ["project_view"] = workspace.View };
+                // The hint draws the shown move with the least weighty warning, the first of equals.
+                listed["draw"] = found.Take(MovesShown).OrderBy(move => move.Severity()).FirstOrDefault()?.ToString();
+                return Moved(listed, moves);
             }
             if (string.IsNullOrEmpty(since)) return Moved(Tasks(TaskDiagram.Render(now, moves.Count > 0 ? current : null, name), workspace, name), moves);
             var data = Tasks(TaskDiagram.Render(now, Earlier(workspace, since, "tasks", TaskDiagram.Access), name), workspace, name);
@@ -314,7 +318,7 @@ namespace Cts.Cli
                 if (data.ContainsKey(key)) answer.Add(key, data[key]);
             if (data.TryGetValue("moved", out var moved))
                 foreach (IDictionary<string, object> move in (List<object>)moved) Rhythm(answer, "moved " + move["move"] + ": ", move);
-            if (data.TryGetValue("moves", out var moves)) return Moves(answer, (List<object>)moves);
+            if (data.TryGetValue("moves", out var moves)) return Moves(answer, (List<object>)moves, (string)data["draw"]);
             var mermaid = Text(data, "mermaid");
             answer.Whole();
             var kind = Text(data, "diagram");
@@ -338,7 +342,7 @@ namespace Cts.Cli
         // "move PRG_Log=TaskFast: fixes 2, adds 0; from TaskSlow to TaskFast:
         // runs every 10 ms instead of 20 ms, priority 1 instead of 2", its
         // warning, what it fixes and adds under it, and how to draw it.
-        static Answer Moves(Answer answer, List<object> moves)
+        static Answer Moves(Answer answer, List<object> moves, string draw)
         {
             answer.Add("moves", moves.Count);
             answer.Whole();
@@ -352,9 +356,7 @@ namespace Cts.Cli
                 foreach (var hazard in adds) answer.Detail("  new: " + hazard);
             }
             if (moves.Count > MovesShown) answer.Detail("and " + (moves.Count - MovesShown) + " more");
-            // The first move shown with nothing to warn of, else the first.
-            var first = moves.Take(MovesShown).Cast<IDictionary<string, object>>().FirstOrDefault(move => !move.ContainsKey("warning")) ?? (IDictionary<string, object>)moves[0];
-            return answer.Detail("draw one before and after: cts diagram tasks --move " + first["move"]);
+            return answer.Detail("draw one before and after: cts diagram tasks --move " + draw);
         }
 
         // "from TaskSlow to TaskFast: runs every 10 ms instead of 20 ms, ...",
