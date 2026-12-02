@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ---
 
-### Version 4.2.0 (2026-12-01)
+### Version 4.1.5 (2026-12-02)
 
 _What changes against 4.1.4. Run the installer line again. `cts analyze` reports six new rules; a CI step that fails on `suspicious` may stop on them the first time: look at what they name, or keep the old state with `cts analyze baseline create`._
 
