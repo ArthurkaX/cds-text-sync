@@ -3348,6 +3348,46 @@ namespace Cts.Agent.Tests
             Assert.True(!((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>().Any(), Json.Pretty(result));
         }
 
+        // The settings file of a member of a POU renamed on disk, renamed with
+        // it, sets a field of the member's object, which a property write
+        // cannot carry: the import names the file as not taken and leaves the
+        // disk's edit in it, as for an object it makes.
+        [Fact]
+        public void Import_names_a_field_of_a_renamed_pous_member_its_settings_file_cannot_carry()
+        {
+            var view = ViewFolder.Of(_root);
+            var beside = ExportWithAccess("Everyone", "M_Toggle");
+            var folder = Path.GetDirectoryName(beside);
+            var guid = NativeValue(File.ReadAllText(beside), "Guid");
+            var tree = ViewTree(view);
+            NodeAt(tree, new[] { "PLC_Stabur", "Plc Logic", "Application", "FB_Valve", "M_Toggle" })["guid"] = guid;
+            File.WriteAllText(Path.Combine(folder, "FB_Gate.st"), File.ReadAllText(Path.Combine(folder, "FB_Valve.st")).Replace("FB_Valve", "FB_Gate"));
+            File.Delete(Path.Combine(folder, "FB_Valve.st"));
+            var settings = XDocument.Load(beside, LoadOptions.PreserveWhitespace);
+            var body = settings.Root.Elements().Single(element => (string)element.Attribute("Name") == "Object");
+            body.Add(new XElement(body.Name.Namespace + "Single", new XAttribute("Name", "dymmattributecount"), new XAttribute("Type", "int"), "2"));
+            var renamed = Path.Combine(folder, "FB_Gate.M_Toggle.xml");
+            File.WriteAllText(renamed, settings.Root.ToString(SaveOptions.DisableFormatting).Replace(">Everyone<", ">Operators<"));
+            File.Delete(beside);
+            var ide = EntryOf(XDocument.Load(Path.Combine(_root, "access-Everyone.xml"), LoadOptions.PreserveWhitespace), "M_Toggle");
+            var written = new Dictionary<string, IDictionary<string, object>>();
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return tree;
+                if (method == "objects.rename") return new Dictionary<string, object>();
+                if (method == "objects.settext") { written[Convert.ToString(args["guid"])] = new Dictionary<string, object>(args); return new Dictionary<string, object>(); }
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", written.Values.Cast<object>().ToList() } };
+                if (method == "objects.export") return EntryReply(ide, guid);
+                if (method == "objects.setproperties") { SetAccess(ide, "Operators"); return new Dictionary<string, object>(); }
+                if (method == "project.export") return SnapshotReply(args, ide.ToString());
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            var miss = ((IEnumerable<object>)result["unapplied_objects"]).Cast<IDictionary<string, object>>().SingleOrDefault();
+            Assert.True(miss != null, Json.Pretty(result));
+            Assert.Contains("dymmattributecount", Convert.ToString(miss["error"]));
+            Assert.Contains("dymmattributecount", File.ReadAllText(renamed));
+        }
+
         // The text and its settings file both go on disk: the object goes, and
         // the file leaves the sync base with it, or a later sync would bring it back.
         [Fact]
@@ -3397,6 +3437,38 @@ namespace Cts.Agent.Tests
             Assert.Contains(">Operators<", GitRepository.Run(_root, "show " + ProcessArgs.Quote("refs/cts/overwritten:" + ExportCommand.Relative(_root, beside))));
         }
 
+        // The disk deleted the text of an object whose settings the IDE then
+        // gave access rights (no settings file before) or changed (the file
+        // left on disk): deleting the object loses that edit, so the import
+        // refuses, as for a text the IDE changed, and deletes nothing.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Import_does_not_delete_an_object_whose_text_went_on_disk_while_the_IDE_changed_its_settings(bool fileStays)
+        {
+            var text = Path.Combine(ViewFolder.Of(_root), "PLC_Stabur", "Plc Logic", "Application", "GVL_Fixture.st");
+            if (fileStays) ExportWithAccess("Everyone");
+            Assert.Equal(fileStays, File.Exists(Path.ChangeExtension(text, ".xml")));
+            File.Delete(text);
+            var ide = SnapshotWithEntry("access-ide", entry => SetAccess(entry, "Operators"));
+            var deleted = new List<string>();
+            Func<string, IDictionary<string, object>, IDictionary<string, object>> fake = (method, args) =>
+            {
+                if (method == "project.tree") return Tree(FixtureGvl);
+                if (method == "project.export") { File.Copy(ide, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); }
+                if (method == "objects.delete") { deleted.Add(Convert.ToString(args["guid"])); return new Dictionary<string, object>(); }
+                throw new InvalidOperationException("unexpected agent call " + method);
+            };
+            var failure = Assert.Throws<CliFailure>(() => ImportCommand.Execute(ImportCall(null, fake, ideStamp: "session:changed")));
+            Assert.Contains("GVL_Fixture.xml", failure.Message);
+            Assert.Empty(deleted);
+            if (fileStays) return;
+            Assert.Contains("cts import --force", failure.Message);
+            ImportCommand.Execute(ImportCall(new[] { "--force" }, fake, ideStamp: "session:changed"));
+            Assert.Single(deleted);
+            Assert.Contains(">Operators<", GitRepository.Run(_root, "show " + ProcessArgs.Quote("refs/cts/overwritten:" + ExportCommand.Relative(_root, Path.ChangeExtension(text, ".xml")))));
+        }
+
         // The IDE deleted a text object whose settings file the disk changed;
         // --take ide settles that file by the IDE's side, which has none.
         [Fact]
@@ -3425,6 +3497,102 @@ namespace Cts.Agent.Tests
             Assert.DoesNotContain("GVL_Fixture.xml", GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base"));
         }
 
+        // Both sides changed the access rights of an object the IDE still has,
+        // its entry without a Timestamp, so the plan knows no guid for its
+        // settings file: --take ide finds the object by its place and writes
+        // the IDE's settings to the file instead of removing it.
+        [Fact]
+        public void Taking_the_IDE_side_of_settings_writes_them_for_an_object_without_a_timestamp()
+        {
+            var beside = ExportWithAccess("Everyone");
+            File.WriteAllText(beside, File.ReadAllText(beside).Replace(">Everyone<", ">Admins<"));
+            var ide = SnapshotWithEntry("access-ide-unstamped", entry =>
+            {
+                SetAccess(entry, "Operators");
+                entry.Descendants().Single(element => (string)element.Attribute("Name") == "Timestamp").Remove();
+            });
+            var entry = EntryOf(XDocument.Load(ide, LoadOptions.PreserveWhitespace)).ToString();
+            var result = ImportCommand.Execute(ImportCall(new[] { "--take", "ide" }, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(FixtureGvl, beside);
+                if (method == "project.export")
+                {
+                    if (args.ContainsKey("guids")) return SnapshotReply(args, entry);
+                    File.Copy(ide, Convert.ToString(args["path"]), true);
+                    return new Dictionary<string, object>();
+                }
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }, ideStamp: "session:changed"));
+            Assert.True(File.Exists(beside), Json.Pretty(result));
+            Assert.Contains(">Operators<", File.ReadAllText(beside));
+            Assert.Contains(">Operators<", BaseText(beside));
+        }
+
+        // A folder *name* (guid *guid*) below the object of *parent* at *path*,
+        // as the snapshot holds one: *member*'s entry made a folder's.
+        static XElement FolderBelow(XElement member, string name, string guid, string parent, IEnumerable<string> path)
+        {
+            var folder = new XElement(member);
+            var meta = folder.Elements().First(element => (string)element.Attribute("Name") == "MetaObject");
+            foreach (var field in meta.Elements().ToList())
+            {
+                var fieldName = (string)field.Attribute("Name");
+                if (fieldName == "Guid") field.Value = guid;
+                else if (fieldName == "ParentGuid") field.Value = parent;
+                else if (fieldName == "Name") field.Value = name;
+                else if (fieldName == "TypeGuid") field.Value = ObjectKinds.FolderType;
+                else if (fieldName == "Properties") field.RemoveNodes();
+                else if (fieldName == "EmbeddedTypeGuids") field.ReplaceWith(new XElement(field.Name.Namespace + "Null", new XAttribute("Name", "EmbeddedTypeGuids")));
+            }
+            var body = folder.Elements().First(element => (string)element.Attribute("Name") == "Object");
+            body.ReplaceWith(new XElement(body.Name, new XAttribute("Name", "Object"), new XAttribute("Type", "{" + ObjectKinds.FolderType + "}"), new XAttribute("Method", "IArchivable")));
+            folder.Elements().First(element => (string)element.Attribute("Name") == "ParentSVNodeGuid").Value = parent;
+            var segments = folder.Elements().First(element => (string)element.Attribute("Name") == "Path");
+            var segment = segments.Elements().First();
+            segments.ReplaceNodes(path.Select(part => new XElement(segment.Name, new XAttribute("Type", "string"), part)));
+            return folder;
+        }
+
+        // FB_Valve holds a folder Service with a folder M_Toggle in it, which
+        // export writes as FB_Valve.Service.M_Toggle.xml, and a method M_Toggle
+        // with access rights in FB_Valve.M_Toggle.xml.  The folder's file is
+        // the folder's, not the method's settings: removing it leaves the
+        // method's access rights as they are.
+        [Fact]
+        public void A_folder_below_a_pou_named_as_a_member_of_it_is_not_that_members_settings()
+        {
+            var view = ViewFolder.Of(_root);
+            var service = "f0000000-0000-0000-0000-000000000001";
+            var snapshot = SnapshotWithEntry("folder-named-as-member", entry =>
+            {
+                SetAccess(entry, "Everyone");
+                var valve = entry.Elements().First(element => (string)element.Attribute("Name") == "ParentSVNodeGuid").Value;
+                var path = entry.Elements().First(element => (string)element.Attribute("Name") == "Path").Elements().Select(segment => segment.Value).ToList();
+                entry.AddAfterSelf(FolderBelow(entry, "Service", service, valve, path),
+                    FolderBelow(entry, "M_Toggle", "f0000000-0000-0000-0000-000000000002", service, path.Concat(new[] { "Service" })));
+            }, "M_Toggle");
+            File.Delete(StampPath());
+            Export((method, args) => { File.Copy(snapshot, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
+            var directory = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application");
+            var folderFile = Path.Combine(directory, "FB_Valve.Service.M_Toggle.xml");
+            Assert.True(File.Exists(folderFile), string.Join(", ", Directory.GetFiles(directory).Select(Path.GetFileName)));
+            Assert.True(File.Exists(Path.Combine(directory, "FB_Valve.M_Toggle.xml")));
+            File.Delete(folderFile);
+            var toggle = EntryOf(XDocument.Load(snapshot, LoadOptions.PreserveWhitespace), "M_Toggle");
+            var calls = new List<string>();
+            ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                calls.Add(method);
+                if (method == "project.tree") return ViewTree(view);
+                if (method == "project.export") { File.Copy(snapshot, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); }
+                if (method == "objects.export") return EntryReply(toggle, Convert.ToString(((IEnumerable<object>)args["guids"]).Single()));
+                if (method == "objects.setproperties") return new Dictionary<string, object>();
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            Assert.DoesNotContain("objects.setproperties", calls);
+            Assert.Contains(">Everyone<", File.ReadAllText(Path.Combine(directory, "FB_Valve.M_Toggle.xml")));
+        }
+
         // A build property with an Undefines entry, a field the pragma cannot
         // say, and ExcludeFromBuild *exclude* (none for null).
         static XElement BuildProperty(string undefine, string exclude) => XElement.Parse("<Entry><Key><Single Type=\"System.Guid\">" + StPragma.BuildProperty + "</Single></Key>"
@@ -3437,10 +3605,18 @@ namespace Cts.Agent.Tests
         static XElement PropertiesOf(XElement entry) => entry.Elements().First(element => (string)element.Attribute("Name") == "MetaObject")
             .Elements().First(element => (string)element.Attribute("Name") == "Properties");
 
-        // `objects.setproperties` as the agent does it: the object takes the properties of the entry it is given.
+        // The fields of a build property in the order CODESYS exports them.
+        static readonly string[] BuildOrder = { "MemoryReserveForOnlineChange", "ExcludeFromBuild", "External", "EnableSystemCall", "CompilerDefines", "LinkAlways", "Undefines" };
+
+        // `objects.setproperties` as the agent does it: the object takes the
+        // properties of the entry it is given, and its export writes a build
+        // property's fields in CODESYS's order, whatever order they came in.
         static IDictionary<string, object> SetProperties(XElement ide, IDictionary<string, object> args)
         {
-            PropertiesOf(ide).ReplaceWith(new XElement(PropertiesOf(XElement.Parse(Convert.ToString(args["xml"])))));
+            var properties = new XElement(PropertiesOf(XElement.Parse(Convert.ToString(args["xml"]))));
+            foreach (var build in properties.Descendants().Where(element => (string)element.Attribute("Type") == "{" + StPragma.BuildProperty + "}").ToList())
+                build.ReplaceNodes(build.Elements().OrderBy(field => Array.IndexOf(BuildOrder, (string)field.Attribute("Name"))).Select(field => new XElement(field)).ToList());
+            PropertiesOf(ide).ReplaceWith(properties);
             return new Dictionary<string, object>();
         }
 
@@ -3508,6 +3684,45 @@ namespace Cts.Agent.Tests
             Assert.True(sent != null, Json.Pretty(result));
             Assert.Contains(">Y<", sent);
             Assert.Contains("<Single Name=\"ExcludeFromBuild\" Type=\"bool\">True</Single>", sent);
+            Assert.True(!((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>().Any(), Json.Pretty(result));
+        }
+
+        // The IDE's compiler defines hold a quote, which the pragma cannot say,
+        // so the settings file holds them, and the disk edits them there to a
+        // value the pragma could say: the file's value goes to the IDE, as the
+        // text, which never said the IDE's, says nothing of them.
+        [Fact]
+        public void Import_sets_compiler_defines_the_settings_file_changed_from_a_value_the_pragma_cannot_say()
+        {
+            var view = ViewFolder.Of(_root);
+            var snapshot = SnapshotWithEntry("defines", entry =>
+            {
+                var build = BuildProperty("X", "False");
+                build.Descendants().Single(element => (string)element.Attribute("Name") == "CompilerDefines").Value = "BAR=\"1\"";
+                PropertiesOf(entry).Add(build);
+            });
+            File.Delete(StampPath());
+            Export((method, args) => { File.Copy(snapshot, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
+            var beside = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application", "GVL_Fixture.xml");
+            Assert.DoesNotContain("CompilerDefines", File.ReadAllText(Path.ChangeExtension(beside, ".st")));
+            var file = XDocument.Load(beside, LoadOptions.PreserveWhitespace);
+            file.Root.Descendants().Single(element => (string)element.Attribute("Name") == "CompilerDefines").Value = "FOO";
+            File.WriteAllText(beside, file.Root.ToString(SaveOptions.DisableFormatting));
+            var ide = EntryOf(XDocument.Load(snapshot, LoadOptions.PreserveWhitespace));
+            var guid = NativeValue(File.ReadAllText(beside), "Guid");
+            string sent = null;
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(FixtureGvl, beside);
+                if (method == "objects.export") return EntryReply(ide, guid);
+                if (method == "objects.setproperties") { sent = Convert.ToString(args["xml"]); return SetProperties(ide, args); }
+                if (method == "project.export") return SnapshotReply(args, ide.ToString());
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            Assert.True(sent != null, Json.Pretty(result));
+            Assert.Contains("<Single Name=\"CompilerDefines\" Type=\"string\">FOO</Single>", sent);
+            Assert.True(!((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>().Any(), Json.Pretty(result));
+            Assert.Contains(">FOO<", File.ReadAllText(beside));
         }
 
         [Fact]

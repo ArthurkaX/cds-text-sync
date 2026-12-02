@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Xml.Linq;
+using Cts.Agent;
 using Cts.Sync;
 
 namespace Cts.Cli
@@ -15,7 +16,10 @@ namespace Cts.Cli
         {
             // The key of the text object whose settings the .xml at *path*
             // holds, on disk, in the IDE or in the last sync; null for an
-            // object of its own.
+            // object of its own.  A folder below a POU lies beside it as
+            // Owner.Folder.xml too, and its name may be a member's
+            // (Owner.Service.M_Toggle.xml beside the method M_Toggle): its
+            // file holds a folder, which is never a text object's settings.
             string SettingsKey(string path)
             {
                 if (path.EndsWith(".cds-object.xml", StringComparison.OrdinalIgnoreCase)) return null;
@@ -29,8 +33,12 @@ namespace Cts.Cli
                 // name may hold a dot.
                 var members = Enumerable.Range(1, parts.Length - 1).Select(skip =>
                     (directory.Length == 0 ? "" : directory + "/") + parts[0] + "/" + string.Join("/", parts.Skip(skip)));
-                return new[] { key }.Concat(members).FirstOrDefault(candidate =>
+                var owner = new[] { key }.Concat(members).FirstOrDefault(candidate =>
                     new[] { _work.Parsed.Objects, _work.IdeObjects, _baseObjects }.Any(objects => At(objects, candidate) != null));
+                if (owner == null) return null;
+                var content = File.Exists(ViewFile(path)) ? File.ReadAllText(ViewFile(path)) : IdeText(path);
+                return NativeEntryProblem(content) == null && string.Equals((NativeMetaValue(content, "TypeGuid") ?? "").Trim('{', '}'), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase)
+                    ? null : owner;
             }
 
             // A text object's settings file: its properties go to the object
@@ -47,14 +55,16 @@ namespace Cts.Cli
                 // The file of an object that leaves the folder goes with it, out of the
                 // base too, or a later sync would write it back.  The object goes with
                 // its text: an edit the IDE made of its settings goes only with --force,
-                // as one of its text does.
+                // as one of its text does, also settings the IDE gave it after the last
+                // sync.  Settings of an object the IDE made or deleted are sync's.
                 if (item == null)
                 {
-                    if (record.Category == "ide_changed") return null;
+                    var deletes = At(_baseObjects, owner) != null && _work.IdeByPath.ContainsKey(owner);
+                    if (record.Category == "ide_changed" && !deletes) return null;
                     if (onDisk) return Refused(_call, _work.Data, record.Category + " " + path + ": the settings of " + owner
                         + ", which has no text in the folder; remove the file too, or put the text back");
-                    if (record.IdeChanged && !force)
-                        return Refused(_call, _work.Data, path + ": deleted on disk with the text of " + owner + ", changed in the IDE; cts import --force deletes the object");
+                    if ((record.IdeChanged || record.Category == "ide_changed") && !force)
+                        return Refused(_call, _work.Data, path + ": the IDE changed the settings of " + owner + ", whose text the disk deleted; cts import --force deletes the object");
                     _work.NativeGone.Add(record);
                     return null;
                 }
@@ -63,7 +73,13 @@ namespace Cts.Cli
                 if (record.IdeChanged && record.Merged == null && !force)
                 {
                     var take = Take(record);
-                    if (take == "ide") { _work.NativeIdeTaken.Add(record); return null; }
+                    if (take == "ide")
+                    {
+                        // The file is written from the object the IDE has there; one without a guid goes, as the IDE's deleted object's.
+                        if (!record.HasGuid && _work.IdeByPath.TryGetValue(owner, out var held)) { record.Guid = held; record.HasGuid = true; }
+                        _work.NativeIdeTaken.Add(record);
+                        return null;
+                    }
                     if (take == null)
                     {
                         if (onDisk) FileConflict(record);
@@ -81,15 +97,16 @@ namespace Cts.Cli
                     if (invalid != null) return Refused(_call, _work.Data, path + ": " + invalid);
                     disk = XElement.Parse(content.TrimStart('﻿'));
                 }
-                // An object this import makes again has none of the IDE's settings to check.
-                if (_work.IdeByPath.ContainsKey(owner))
+                // An object this import makes, or renames, has none of the IDE's settings here to check.
+                var known = _work.IdeByPath.ContainsKey(owner);
+                if (known)
                 {
                     var ide = IdeText(path);
                     var problem = SettingsProblem(disk, ide.Length == 0 ? null : XElement.Parse(ide));
                     if (problem != null) return Refused(_call, _work.Data, record.Category + " " + path + ": " + problem);
                 }
                 if (record.Merged != null) _work.Merged.Add(record.Name);
-                _work.SettingsWrites.Add(new SettingsWrite { Record = record, Key = item.Key, Clear = !onDisk });
+                _work.SettingsWrites.Add(new SettingsWrite { Record = record, Key = item.Key, Clear = !onDisk, Checked = known });
                 return null;
             }
 

@@ -316,6 +316,10 @@ namespace Cts.Cli
                 node.Value = Regex.Replace(trimmed, @"VisuStyleDefaultImages_[0-9a-fA-F-]{36}", "VisuStyleDefaultImages_<session>");
             }
             if (!element.Nodes().Any()) element.RemoveNodes();   // <x></x> and <x /> are one empty element
+            // An object's fields are read by name, not by place: the IDE writes them in its
+            // own order whatever order a file gave them in (a build field an import added).
+            if (element.Name.LocalName == "Single" && element.HasElements && element.Nodes().All(node => node is XElement field && field.Attribute("Name") != null))
+                Reorder(element, element.Elements().OrderBy(field => (string)field.Attribute("Name"), StringComparer.Ordinal));
             if (element.Name.LocalName == "Dictionary")
                 Reorder(element, element.Elements().OrderBy(e => e.Elements().FirstOrDefault(x => (string)x.Attribute("Name") == "Key")?.ToString(SaveOptions.DisableFormatting) ?? "", StringComparer.Ordinal));
             if ((string)element.Attribute("Name") == "VisualElemMemberList" && element.Elements().All(e => e.Elements().Any(x => (string)x.Attribute("Name") == "Id")))

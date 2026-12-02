@@ -71,14 +71,15 @@ namespace Cts.Cli
                     _settingsLanded.Add(write);
                 }
                 // What the IDE holds now: each property as the file has it, and an
-                // object made again has the fields of the file's object too.
+                // object made or renamed, which the plan could not check, has the
+                // fields of the file's object too.
                 var after = SettingsObjects(_settingsLanded);
                 if (after == null) { _settingsLanded.Clear(); return; }
                 foreach (var write in _settingsLanded.ToList())
                 {
                     var disk = disks[write] == null ? null : new XElement(disks[write]);
                     var problem = !after.TryGetValue(write.Guid, out var now) ? "the IDE has no object " + write.Guid
-                        : _work.Created.ContainsKey(write.Key) ? SettingsProblem(disk, now) : null;
+                        : write.Checked ? null : SettingsProblem(disk, now);
                     if (problem == null && now != null)
                     {
                         TakePragmaBuild(disk, now);
@@ -143,7 +144,9 @@ namespace Cts.Cli
         // The build fields the pragma holds stay as the text set them: the
         // file's build property takes the IDE's values of those, its default
         // where the IDE has none (the text said none), and one the file lacks
-        // goes in, as the IDE reads the whole property from the file.
+        // goes in, as the IDE reads the whole property from the file.  A value
+        // of the IDE's the pragma cannot say (a define with a quote) the text
+        // never set: the file's value of that field stands.
         static void TakePragmaBuild(XElement disk, XElement ide)
         {
             if (disk == null) return;
@@ -157,7 +160,8 @@ namespace Cts.Cli
                 var field = BuildField(value, setting.Name);
                 var same = BuildField(heldValue, setting.Name);
                 if (field == null && same != null) (value.Elements().FirstOrDefault() ?? value).Add(new XElement(same));
-                else if (field != null && TextSettings.InPragma("BuildProperty", field)) field.Value = same?.Value ?? setting.Default;
+                else if (field != null && TextSettings.InPragma("BuildProperty", field) && (same == null || TextSettings.InPragma("BuildProperty", same)))
+                    field.Value = same?.Value ?? setting.Default;
             }
         }
 

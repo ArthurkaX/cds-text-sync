@@ -53,6 +53,9 @@ namespace Cts.Cli
             internal CompareRecord Record;
             internal string Key;
             internal bool Clear;
+            // Whether the plan checked the file against the IDE's object: one the
+            // import makes or renames had none there yet, so the read-back checks it.
+            internal bool Checked;
             // The object's guid in the IDE, once the import found or made it.
             internal string Guid;
         }

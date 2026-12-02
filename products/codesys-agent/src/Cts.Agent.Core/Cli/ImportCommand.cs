@@ -448,7 +448,7 @@ namespace Cts.Cli
                 if (guids.Length > 0) call.Call("project.export", new Dictionary<string, object> { { "path", snapshot }, { "guids", guids } });
                 var entries = guids.Length > 0 ? SnapshotReader.Read(snapshot).Nodes : new Dictionary<string, Cts.Sync.ProjectNode>();
                 // An alarm group's .csv needs the text list of its messages too.
-                var messages = files.Where(file => file.Csv && entries.ContainsKey(GuidKey(file.Guid))).Select(file => ViewExport.AlarmMessagesGuid(entries[GuidKey(file.Guid)].Entry))
+                var messages = files.Where(file => file.Csv && file.Guid != null && entries.ContainsKey(GuidKey(file.Guid))).Select(file => ViewExport.AlarmMessagesGuid(entries[GuidKey(file.Guid)].Entry))
                     .Where(guid => guid != null && !entries.ContainsKey(guid)).Distinct().ToArray();
                 if (messages.Length > 0)
                 {
