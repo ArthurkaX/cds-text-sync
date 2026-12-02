@@ -169,6 +169,32 @@ namespace Cts.Agent.Tests
             AssertInStep(ide);
         }
 
+        // An empty folder below a POU the IDE deleted, alone or with its POU:
+        // --force makes it again below the POU, the POU first when it went too,
+        // and its dry run names it made.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportForceMakesAnEmptyFolderBelowAPouTheIdeDeletedAgain(bool withThePou)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            ide.AddFolder("Service", ServiceGuid, valve);
+            ExportFrom(ide);
+            ide.Delete(withThePou ? valve : ServiceGuid);
+            var dry = RunOn(ide, "import", "--force", "--dry-run");
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            Assert.Contains(((System.Collections.IEnumerable)dry["created_objects"]).Cast<IDictionary<string, object>>(), made => Equals(made["name"], "Service"));
+            var result = RunOn(ide, "import", "--force");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            var pou = ide.GuidOf("FB_Valve");
+            Assert.Single(ide.Calls, call => IsFolderCreation(call, "Service") && call.Contains(" guid=" + ServiceGuid + " ", StringComparison.Ordinal)
+                && call.Contains(" parent_guid=" + pou + " ", StringComparison.Ordinal));
+            Assert.True(ide.Has(ServiceGuid));
+            // This IDE makes a property again without the accessors CODESYS gives it.
+            if (!withThePou) AssertInStep(ide);
+        }
+
         // A branch that brings only an empty folder below a POU: the folder the
         // import makes is a change of the project, which --save saves and the
         // answer names as made.
