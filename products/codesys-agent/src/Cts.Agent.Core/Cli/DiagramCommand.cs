@@ -75,14 +75,14 @@ namespace Cts.Cli
                     + "what is gone dotted and grey, what is new thick, the counts as they were, and lists the hazards fixed and the new ones; "
                     + "the work tree and git's index stay as they are. --move CODE=TASK draws the project as it would be with CODE run by "
                     + "TASK alone among its application's tasks, against the project as it is (or as --since has it); --moves lists the moves "
-                    + "of code that makes a hazard (the program or function block with the access, else the nearest that calls the function, "
-                    + "method or action with it, or the task's program) to another task of that hazard which leave fewer hazards: those that "
+                    + "of code that makes a hazard cts analyze reports (the program or function block with the access, else the nearest that calls the function, "
+                    + "method or action with it, or the task's program) to another task of that hazard which leave fewer such hazards: those that "
                     + "add none first, then the most fixed, then the least change of rhythm, then the least code moved, each with what it "
-                    + "fixes and adds. CODE is a program (it goes into TASK's list) or a function block (a program of TASK calls its "
-                    + "instances); it moves with all it calls, for every instance. A function, method or action runs in the task of the code "
+                    + "fixes and adds, and last a move to draw, the first with nothing to warn of. CODE is a program of a task's list (it goes into TASK's list) or a function block (a program of TASK calls its "
+                    + "instances); it moves with all it calls, for every instance. A function, method or action, or a program no task lists, runs in the task of the code "
                     + "that calls it, so it is never CODE. Each move says how often and how urgently the code runs before and after "
                     + "(runs every 2 ms instead of 50 ms, priority 1 instead of 10) and warns when TASK runs it twice as often or more, half as "
-                    + "often or less, at another kind of pace, or more urgently. The task configuration is not changed. Needs no IDE.",
+                    + "often or less, at another kind of pace, more urgently, or less urgently at the same pace. The task configuration is not changed. Needs no IDE.",
                 Options = new[]
                 {
                     CliOption.Text("--since", "since", "REF", "Draw this commit, branch or tag's version in the same picture"),
@@ -140,14 +140,15 @@ namespace Cts.Cli
             if (options.Params.TryGetValue("move", out var given))
                 foreach (var text in ((IEnumerable<object>)given).Select(each => Convert.ToString(each, CultureInfo.InvariantCulture)))
                     moves.Add(TaskMove.Parse(text) ?? throw Failure("tasks", "--move takes CODE=TASK, not " + text));
-            var current = TaskDiagram.Access(Snapshot.Read(workspace.View));
+            var snapshot = Snapshot.Read(workspace.View);
+            var current = TaskDiagram.Access(snapshot);
             TaskAccess now;
             try { now = moves.Count > 0 ? current.With(moves) : current; }
             catch (InvalidOperationException error) { throw Failure("tasks", error.Message); }
             if (options.Params.ContainsKey("moves"))
             {
                 if (name != null || since != null) throw Failure("tasks", "--moves takes no NAME and no --since: it weighs every hazard of the project as it is");
-                var found = TaskDiagram.Moves(now);
+                var found = TaskDiagram.Moves(now, Hidden(workspace, snapshot, current, "tasks"));
                 return Moved(new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count, ["moves"] = found, ["project_view"] = workspace.View }, moves);
             }
             if (string.IsNullOrEmpty(since)) return Moved(Tasks(TaskDiagram.Render(now, moves.Count > 0 ? current : null, name), workspace, name), moves);
@@ -214,7 +215,8 @@ namespace Cts.Cli
             var known = ProjectInfo.Known().FirstOrDefault(entry => entry.Id == id && entry.Name.Length > 0);
             var project = known != null ? known.Name : Path.GetFileName(workspace.Root.TrimEnd('\\', '/'));
             var snapshot = Snapshot.Read(workspace.View);
-            var model = DiagramView.Model(project, ProjectDocs.Build(snapshot, name => name), TaskAccess.Roots(workspace.View), TaskDiagram.Access(snapshot), ModuleDiagram.Structure(snapshot), FsmCommand.Drawings(workspace.View));
+            var access = TaskDiagram.Access(snapshot);
+            var model = DiagramView.Model(project, ProjectDocs.Build(snapshot, name => name), TaskAccess.Roots(workspace.View), access, Hidden(workspace, snapshot, access, "view"), ModuleDiagram.Structure(snapshot), FsmCommand.Drawings(workspace.View));
             var file = Path.GetFullPath(options.Text("out") ?? Path.Combine(Path.GetTempPath(), "cts-diagrams", Unsafe.Replace(project, "_") + ".html"));
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             File.WriteAllText(file, DiagramView.Page(Template(), File.ReadAllText(mermaid), model), new UTF8Encoding(false));
@@ -241,6 +243,34 @@ namespace Cts.Cli
         {
             using (var stream = typeof(DiagramCommand).Assembly.GetManifestResourceStream("Cts.Docs.DiagramView.html"))
             using (var reader = new StreamReader(stream, Encoding.UTF8)) return reader.ReadToEnd();
+        }
+
+        // Whether `cts analyze` leaves a hazard out: its rule is off or
+        // leaves the file out, or a cts:ignore-file directive covers it; for
+        // a hazard *access* has now, also a suppression or the baseline. A
+        // hazard a move would make is judged by the first three.
+        static Func<TaskHazard, bool> Hidden(AnalyzeWorkspace workspace, Snapshot snapshot, TaskAccess access, string kind)
+        {
+            try
+            {
+                var config = AnalyzeConfig.Load(workspace.Root, RuleCatalog.Ids);
+                var rules = Runner.Select(config, null).Where(rule => TaskHazard.Rules.Contains(rule.Id)).ToList();
+                var result = Runner.Run(snapshot, config, rules, (number, count, rule) => { });
+                Runner.Filter(result, workspace.StateDir);
+                var shown = new HashSet<string>(result.Findings.Select(finding => finding.RuleId + "\n" + finding.UnitId + "\n" + finding.Anchor), StringComparer.Ordinal);
+                var hidden = new HashSet<string>(access.Hazards.Where(hazard => !shown.Contains(hazard.Rule + "\n" + hazard.Unit.Id + "\n" + hazard.Anchor)).Select(hazard => hazard.Key), StringComparer.Ordinal);
+                var on = new HashSet<string>(rules.Select(rule => rule.Id), StringComparer.Ordinal);
+                return hazard =>
+                {
+                    var path = hazard.Unit.SourcePath;
+                    return hidden.Contains(hazard.Key) || !on.Contains(hazard.Rule) || config.PathExcluded(path) || config.RulesExcludedFor(path).Contains(hazard.Rule)
+                        || snapshot.Directives.TryGetValue(path, out var directives) && (directives.Rules.Contains("*") || directives.Rules.Contains(hazard.Rule));
+                };
+            }
+            catch (AnalyzeException error)
+            {
+                throw Failure(kind, error.Message);
+            }
         }
 
         static AnalyzeWorkspace Resolve(CliOptions options, string work, string kind)
@@ -322,7 +352,9 @@ namespace Cts.Cli
                 foreach (var hazard in adds) answer.Detail("  new: " + hazard);
             }
             if (moves.Count > MovesShown) answer.Detail("and " + (moves.Count - MovesShown) + " more");
-            return answer.Detail("draw one before and after: cts diagram tasks --move " + ((IDictionary<string, object>)moves[0])["move"]);
+            // The first move shown with nothing to warn of, else the first.
+            var first = moves.Take(MovesShown).Cast<IDictionary<string, object>>().FirstOrDefault(move => !move.ContainsKey("warning")) ?? (IDictionary<string, object>)moves[0];
+            return answer.Detail("draw one before and after: cts diagram tasks --move " + first["move"]);
         }
 
         // "from TaskSlow to TaskFast: runs every 10 ms instead of 20 ms, ...",

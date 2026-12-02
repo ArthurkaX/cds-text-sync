@@ -251,7 +251,7 @@ namespace Cts.Agent.Tests
                 Task(root, "TaskA", 1, "12", "PA");
                 Task(root, "TaskB", 1, "10", "PB");
                 Task(root, "TaskC", 1, "14", "PC");
-            }, files, access => access.Moves().Select(move => move.ToString()).ToList());
+            }, files, access => access.Moves(hazard => false).Select(move => move.ToString()).ToList());
             Assert.Equal(new[] { "FB_W=TaskA", "FB_W=TaskB", "FB_W=TaskC" }, moves);
         }
 

@@ -62,36 +62,16 @@ namespace Cts.Agent.Tests
             {
                 Task(root, "TaskFast", "Cyclic", 1, "10", "Fast");
                 Task(root, "TaskSlow", "Cyclic", 2, "20", "Slow");
-            }, files, access => (access.Moves().Select(move => move + " " + move.Fixed.Count + "/" + move.Added.Count).ToList(),
+            }, files, access => (access.Moves(hazard => false).Select(move => move + " " + move.Fixed.Count + "/" + move.Added.Count).ToList(),
                 new[] { "FB_Log.Save", "F_Bump" }.Select(code => Assert.Throws<InvalidOperationException>(() => access.With(new[] { TaskMove.Parse(code + "=TaskFast") })).Message).ToList()));
-            // The block that calls them, not Save or F_Bump; Slow and Fast do as much with more code.
-            Assert.Equal(new[] { "FB_Log=TaskFast 2/0" }, moves);
+            // The block that calls them, not Save or F_Bump; Slow does as much with more code and
+            // no calmer, Fast with more code but warned of in another way.
+            Assert.Equal(new[] { "FB_Log=TaskFast 2/0", "Fast=TaskSlow 2/0" }, moves);
             Assert.Equal(new[]
             {
                 "FB_Log.Save is a method: it runs in the task of the code that calls it; move a program or function block that calls it",
                 "F_Bump is a function: it runs in the task of the code that calls it; move a program or function block that calls it",
             }, refusals);
-        }
-
-        [Fact]
-        public void A_program_called_from_several_blocks_of_a_task_moves_through_them_not_on_its_own()
-        {
-            var files = new Dictionary<string, string>
-            {
-                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nPRG_Status();\n",
-                ["Slow.st"] = "PROGRAM Slow\nVAR\n    a : FB_A;\n    b : FB_B;\nEND_VAR\n// --- implementation ---\na();\nb();\n",
-                ["PRG_Status.st"] = "PROGRAM PRG_Status\nVAR\n    n : INT;\nEND_VAR\n// --- implementation ---\nn := n + 1;\n",
-                ["FB_A.st"] = "FUNCTION_BLOCK FB_A\n// --- implementation ---\nPRG_Status();\nEND_FUNCTION_BLOCK\n",
-                ["FB_B.st"] = "FUNCTION_BLOCK FB_B\n// --- implementation ---\nPRG_Status();\nEND_FUNCTION_BLOCK\n",
-            };
-            var moves = With(root =>
-            {
-                Task(root, "TaskFast", "Cyclic", 1, "10", "Fast");
-                Task(root, "TaskSlow", "Cyclic", 2, "10", "Slow");
-            }, files, access => access.Moves().Select(move => move.ToString()).ToList());
-            // Out of TaskFast it is one call; out of TaskSlow two blocks call it,
-            // and moving one of them fixes nothing. Slow fixes it, but more urgent.
-            Assert.Equal(new[] { "PRG_Status=TaskSlow" }, moves);
         }
 
         [Fact]
@@ -103,10 +83,7 @@ namespace Cts.Agent.Tests
             var slower = Move(Cyclic("TaskFast", "2 ms", 1), Cyclic("TaskSlow", "100 ms", 31));
             Assert.Equal("runs every 100 ms instead of 2 ms, priority 31 instead of 1", slower.Rhythm());
             Assert.Equal("runs 50 times less often: it reacts that much later", slower.Warning());
-            // The same interval at a lower priority, or a little faster: nothing to warn of.
-            var calmer = Move(Cyclic("TaskFast", "2 ms", 1), Cyclic("TaskComm", "2 ms", 5));
-            Assert.Equal("runs every 2 ms as now, priority 5 instead of 1", calmer.Rhythm());
-            Assert.Null(calmer.Warning());
+            // A little faster at the same priority: nothing to warn of.
             Assert.Null(Move(Cyclic("TaskA", "15 ms", 2), Cyclic("TaskB", "10 ms", 2)).Warning());
             // A literal the task editor wrote as such still reads as a time.
             var literal = Move(Cyclic("TaskSlow", "t#1s500ms", 3), Cyclic("TaskFast", "500 ms", 3));
@@ -118,7 +95,7 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
-        public void Among_moves_that_fix_as_much_the_least_change_of_rhythm_comes_first_and_a_literal_interval_reads_in_ms()
+        public void Of_two_moves_warned_of_in_different_ways_neither_leaves_out_the_other_and_a_literal_interval_reads_in_ms()
         {
             var files = new Dictionary<string, string>
             {
@@ -132,17 +109,17 @@ namespace Cts.Agent.Tests
             {
                 Task(root, "TaskMotion", "Cyclic", 1, "T#200ms", "Motion");
                 Task(root, "TaskComm", "Cyclic", 5, "T#200ms", "Comm");
-            }, files, access => access.Moves().Select(TaskDiagram.Entry).ToList());
-            // Motion takes more code along but runs no more urgently; Comm would hold Motion up.
-            Assert.Equal(new object[] { "Motion=TaskComm", "Comm=TaskMotion" }, entries.Select(entry => entry["move"]));
-            Assert.Equal("TaskMotion", entries[0]["from"]);
-            Assert.Equal("TaskComm", entries[0]["to"]);
-            Assert.Equal("runs every 200 ms as now, priority 5 instead of 1", entries[0]["rhythm"]);
-            Assert.False(entries[0].ContainsKey("warning"));
+            }, files, access => access.Moves(hazard => false).Select(TaskDiagram.Entry).ToList());
+            // Both are warned of, each in its own way: the one that moves less code first.
+            Assert.Equal(new object[] { "Comm=TaskMotion", "Motion=TaskComm" }, entries.Select(entry => entry["move"]));
+            Assert.Equal("TaskComm", entries[0]["from"]);
+            Assert.Equal("TaskMotion", entries[0]["to"]);
+            Assert.Equal("runs every 200 ms as now, priority 1 instead of 5", entries[0]["rhythm"]);
+            Assert.Equal("more urgent: it now holds up the tasks it waited for", entries[0]["warning"]);
             Assert.Equal(new[] { "CTS0102 'GVL.nCount' written by 'TaskMotion' and 'TaskComm'" }, (List<string>)entries[0]["fixed"]);
             Assert.Empty((List<string>)entries[0]["new"]);
-            Assert.Equal("runs every 200 ms as now, priority 1 instead of 5", entries[1]["rhythm"]);
-            Assert.Equal("more urgent: it now holds up the tasks it waited for", entries[1]["warning"]);
+            Assert.Equal("runs every 200 ms as now, priority 5 instead of 1", entries[1]["rhythm"]);
+            Assert.StartsWith("less urgent at the same pace", (string)entries[1]["warning"]);
         }
     }
 }

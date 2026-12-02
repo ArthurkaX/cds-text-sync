@@ -193,10 +193,13 @@ namespace Cts.Analysis
             result.SuppressedByDirective += ignored;
         }
 
-        // Suppressed and baselined findings leave the result; entries that
+        // Suppressed and baselined findings leave the result, by the
+        // suppressions in force and the baseline of *stateDir*; entries that
         // match no finding of this run are reported stale.
-        internal static void Filter(AnalysisResult result, ICollection<string> suppressed, ICollection<string> baselined)
+        internal static void Filter(AnalysisResult result, string stateDir)
         {
+            var suppressed = new HashSet<string>(AnalyzeState.Suppressions(stateDir).Where(e => !AnalyzeState.Expired(e)).Select(e => JsonMap.Text(e, "fingerprint")));
+            var baselined = AnalyzeState.Fingerprints(AnalyzeState.Baseline(stateDir));
             result.StaleSuppressions = suppressed.Where(s => !result.Unfiltered.Contains(s)).Distinct().OrderBy(s => s, StringComparer.Ordinal).ToList();
             result.StaleBaselined = baselined.Where(s => !result.Unfiltered.Contains(s)).Distinct().OrderBy(s => s, StringComparer.Ordinal).ToList();
             var bySuppression = result.Findings.Count(f => suppressed.Contains(f.Fingerprint));

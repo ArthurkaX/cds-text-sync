@@ -92,11 +92,7 @@ namespace Cts.Cli
                 if (options.Text("incomplete") != null) config.Incomplete = options.Text("incomplete");
                 var only = options.Params.TryGetValue("rule", out var rules) ? ((IEnumerable<object>)rules).Select(r => Convert.ToString(r, CultureInfo.InvariantCulture).Trim().ToUpperInvariant()).ToList() : null;
                 var result = Runner.Run(Snapshot.Read(workspace.View), config, Runner.Select(config, only), Progress(options.Progress));
-                if (applyState)
-                {
-                    var suppressed = AnalyzeState.Suppressions(workspace.StateDir).Where(e => !AnalyzeState.Expired(e)).Select(e => JsonMap.Text(e, "fingerprint")).ToList();
-                    Runner.Filter(result, new HashSet<string>(suppressed), AnalyzeState.Fingerprints(AnalyzeState.Baseline(workspace.StateDir)));
-                }
+                if (applyState) Runner.Filter(result, workspace.StateDir);
                 return Tuple.Create(workspace, config, result);
             }
             catch (Exception error) when (error is AnalyzeException || error is ArgumentException || error is IOException || error is UnauthorizedAccessException)

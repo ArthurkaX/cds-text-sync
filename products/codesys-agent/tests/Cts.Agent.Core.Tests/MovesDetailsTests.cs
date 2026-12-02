@@ -1,0 +1,236 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Cts.Analysis;
+using Cts.Docs;
+using Xunit;
+
+namespace Cts.Agent.Tests
+{
+    // `cts diagram tasks --moves` in detail: a less urgent task at the same
+    // pace is warned of, a program code calls runs where it is called, the
+    // hint draws a move with nothing to warn of, and a hazard the rules do
+    // not report is not counted as fixed.
+    public class MovesDetailsTests
+    {
+        // A cyclic task every *ms* at *priority*, as the task editor writes it.
+        static void Task(string root, string name, int priority, int ms, params string[] programs)
+        {
+            var folder = Path.Combine(root, "Device", "PLC Logic", "Application", "Task Configuration");
+            Directory.CreateDirectory(folder);
+            var pous = string.Concat(programs.Select(program => "<Single><Single Name=\"Name\" Type=\"string\">" + program + "</Single></Single>"));
+            File.WriteAllText(Path.Combine(folder, name + ".xml"),
+                "<Single><Single Name=\"MetaObject\"><Single Name=\"Name\" Type=\"string\">" + name + "</Single></Single><Single Name=\"Object\">"
+                + "<Single Name=\"Kindoftask\">Cyclic</Single><Single Name=\"Priority\" Type=\"string\">" + priority + "</Single>"
+                + "<Single Name=\"Interval\"><Single Name=\"Time\" Type=\"string\">" + ms + "</Single><Single Name=\"Unit\" Type=\"string\">ms</Single></Single>"
+                + "<List Name=\"PouList\">" + pous + "</List></Single>"
+                + "<Array Name=\"Path\"><Single>Device</Single><Single>PLC Logic</Single><Single>Application</Single><Single>Task Configuration</Single></Array></Single>");
+        }
+
+        static PlcTask Cyclic(string name, string interval, int priority) => new PlcTask { Name = name, Kind = "Cyclic", Interval = interval, Priority = priority };
+
+        static TaskMove Move(PlcTask from, PlcTask to) => new TaskMove { From = new List<PlcTask> { from }, To = to };
+
+        // A sync folder with *files* in its project view and *tasks* in its task configuration.
+        static string Folder(Dictionary<string, string> files, Action<string> tasks)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-moves-" + Guid.NewGuid().ToString("N"));
+            var view = Path.Combine(root, "project-view");
+            Directory.CreateDirectory(view);
+            foreach (var file in files) File.WriteAllText(Path.Combine(view, file.Key), file.Value);
+            tasks(view);
+            return root;
+        }
+
+        [Fact]
+        public void A_less_urgent_task_at_the_same_pace_is_warned_of()
+        {
+            var later = Move(Cyclic("TaskFast", "2 ms", 1), Cyclic("TaskComm", "2 ms", 5));
+            Assert.Equal("runs every 2 ms as now, priority 5 instead of 1", later.Rhythm());
+            Assert.Equal("less urgent at the same pace: it now waits for the tasks it held up", later.Warning());
+            Assert.Equal("less urgent at the same pace: it now waits for the tasks it held up",
+                Move(new PlcTask { Name = "TaskFree", Kind = "Freewheeling", Priority = 2 }, new PlcTask { Name = "TaskIdle", Kind = "Freewheeling", Priority = 9 }).Warning());
+            // At another pace less urgency is what a slower task brings: the interval says it.
+            Assert.Null(Move(Cyclic("TaskA", "10 ms", 2), Cyclic("TaskB", "15 ms", 4)).Warning());
+            Assert.Equal("runs 5 times less often: it reacts that much later", Move(Cyclic("TaskA", "10 ms", 2), Cyclic("TaskB", "50 ms", 4)).Warning());
+            Assert.Null(Move(Cyclic("TaskA", "2 ms", 3), Cyclic("TaskB", "2 ms", 3)).Warning());
+            // Without an interval nothing says the pace is the same.
+            Assert.Null(Move(new PlcTask { Name = "TaskA", Kind = "Cyclic", Priority = 1 }, new PlcTask { Name = "TaskB", Kind = "Cyclic", Priority = 5 }).Warning());
+        }
+
+        [Fact]
+        public void A_program_code_calls_never_moves_on_its_own_the_programs_that_call_it_do()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nPRG_Status();\n",
+                ["Slow.st"] = "PROGRAM Slow\nVAR\n    a : FB_A;\n    b : FB_B;\nEND_VAR\n// --- implementation ---\na();\nb();\n",
+                ["PRG_Status.st"] = "PROGRAM PRG_Status\nVAR\n    n : INT;\nEND_VAR\n// --- implementation ---\nn := n + 1;\n",
+                ["FB_A.st"] = "FUNCTION_BLOCK FB_A\n// --- implementation ---\nPRG_Status();\nEND_FUNCTION_BLOCK\n",
+                ["FB_B.st"] = "FUNCTION_BLOCK FB_B\n// --- implementation ---\nPRG_Status();\nEND_FUNCTION_BLOCK\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 2, 10, "Slow");
+            });
+            try
+            {
+                var access = TaskDiagram.Access(Snapshot.Read(Path.Combine(root, "project-view")));
+                // Out of TaskFast the program that calls it; out of TaskSlow neither block alone fixes anything, the program does.
+                Assert.Equal(new[] { "Fast=TaskSlow", "Slow=TaskFast" }, access.Moves(hazard => false).Select(move => move.ToString()));
+                Assert.Equal("PRG_Status is a program no task lists: it runs in the task of the code that calls it; move a program or function block that calls it",
+                    Assert.Throws<InvalidOperationException>(() => access.With(new[] { TaskMove.Parse("PRG_Status=TaskFast") })).Message);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void A_program_one_block_calls_moves_with_that_block()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nPRG_Status();\n",
+                ["Slow.st"] = "PROGRAM Slow\nVAR\n    a : FB_A;\nEND_VAR\n// --- implementation ---\na();\n",
+                ["PRG_Status.st"] = "PROGRAM PRG_Status\nVAR\n    n : INT;\nEND_VAR\n// --- implementation ---\nn := n + 1;\n",
+                ["FB_A.st"] = "FUNCTION_BLOCK FB_A\n// --- implementation ---\nPRG_Status();\nEND_FUNCTION_BLOCK\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 2, 10, "Slow");
+            });
+            try
+            {
+                var access = TaskDiagram.Access(Snapshot.Read(Path.Combine(root, "project-view")));
+                // Out of TaskSlow the block that calls it, not Slow: the same with less code.
+                Assert.Equal(new[] { "Fast=TaskSlow", "FB_A=TaskFast" }, access.Moves(hazard => false).Select(move => move.ToString()));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void The_hint_draws_the_first_move_with_nothing_to_warn_of()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    a : INT;\n    b : INT;\n    c : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL.a := 1;\nGVL.b := 1;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL.a := 2;\nGVL.b := 2;\nGVL.c := 2;\n",
+                ["Peer.st"] = "PROGRAM Peer\n// --- implementation ---\nGVL.c := 3;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 2, 20, "Slow");
+                Task(view, "TaskPeer", 2, 20, "Peer");
+            });
+            try
+            {
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                var lines = output.Replace("\r\n", "\n").Split('\n');
+                // The two that fix most are warned of; the first of those that fix one is not.
+                Assert.StartsWith("move Fast=TaskSlow: fixes 2, adds 0", lines.First(line => line.StartsWith("move ", StringComparison.Ordinal)));
+                Assert.Contains("move Peer=TaskSlow: fixes 1, adds 0; from TaskPeer to TaskSlow: runs every 20 ms as now, priority 2 as now", lines);
+                Assert.Equal("draw one before and after: cts diagram tasks --move Peer=TaskSlow", lines.Last(line => line.Length > 0));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void When_every_move_is_warned_of_the_hint_draws_the_first()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    a : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL.a := 1;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL.a := 2;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 2, 20, "Slow");
+            });
+            try
+            {
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                var lines = output.Replace("\r\n", "\n").Split('\n');
+                Assert.Equal(2, lines.Count(line => line.StartsWith("move ", StringComparison.Ordinal)));
+                Assert.Equal(2, lines.Count(line => line.Contains("[WARN]")));
+                Assert.StartsWith("move Fast=TaskSlow: ", lines.First(line => line.StartsWith("move ", StringComparison.Ordinal)));
+                Assert.Equal("draw one before and after: cts diagram tasks --move Fast=TaskSlow", lines.Last(line => line.Length > 0));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void A_hazard_the_rules_would_not_report_is_not_counted_as_added()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL_Shown.st"] = "VAR_GLOBAL\n    a : INT;\nEND_VAR\n",
+                ["GVL_Known.st"] = "// cts:ignore-file CTS0102 -- written by both on purpose\nVAR_GLOBAL\n    b : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL_Shown.a := 1;\nGVL_Known.b := 1;\n",
+                ["Fast2.st"] = "PROGRAM Fast2\n// --- implementation ---\nGVL_Known.b := 2;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL_Shown.a := 2;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast", "Fast2");
+                Task(view, "TaskSlow", 1, 10, "Slow");
+            });
+            try
+            {
+                // Out of TaskFast, Fast leaves Fast2 the only other writer of a variable the directive hides.
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains("move Fast=TaskSlow: fixes 1, adds 0", output);
+                Assert.DoesNotContain("new: CTS0102 'GVL_Known.b'", output);
+                // Drawn moved, the hazard it makes is not one to move for.
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--move", "Fast=TaskSlow", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" moves=0", output);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void A_hazard_the_rules_do_not_report_is_not_counted_as_fixed()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL_Shown.st"] = "VAR_GLOBAL\n    a : INT;\nEND_VAR\n",
+                ["GVL_Known.st"] = "// cts:ignore-file CTS0102 -- written by both on purpose\nVAR_GLOBAL\n    b : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL_Shown.a := 1;\nGVL_Known.b := 1;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL_Shown.a := 2;\nGVL_Known.b := 2;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 1, 10, "Slow");
+            });
+            try
+            {
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains("move Fast=TaskSlow: fixes 1, adds 0", output);
+                Assert.Contains("fixed: CTS0102 'GVL_Shown.a'", output);
+                Assert.DoesNotContain("fixed: CTS0102 'GVL_Known.b'", output);
+
+                // Once the baseline holds the other one too, there is nothing left to fix.
+                Assert.Equal(0, CliTests.RunLocal("analyze", "baseline", "create", "--workspace", root).code);
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" moves=0", output);
+                var page = Path.Combine(root, "page.html");
+                (code, output, _) = CliTests.RunLocal("diagram", "view", "--out", page, "--no-open", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" moves=0 ", output);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+    }
+}

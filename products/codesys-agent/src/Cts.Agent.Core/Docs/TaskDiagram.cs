@@ -171,7 +171,8 @@ namespace Cts.Docs
         // The moves of a program or block to another task that leave fewer
         // hazards, the best first: what each fixes and adds, in the words of
         // the rules, and what it does to the code's rhythm.
-        internal static List<object> Moves(TaskAccess access) => access.Moves().Select(move => (object)Entry(move)).ToList();
+        // Only the hazards the rules report count: see TaskAccess.Moves.
+        internal static List<object> Moves(TaskAccess access, Func<TaskHazard, bool> hidden) => access.Moves(hidden).Select(move => (object)Entry(move)).ToList();
 
         // One move: the tasks it leaves and the one it goes to, how often and
         // how urgently the code runs there, with a warning when that may not
@@ -274,10 +275,10 @@ namespace Cts.Docs
             string Tasks(IEnumerable<PlcTask> tasks) => TaskAccess.List(tasks.Select(task => "'" + task.Name + "'"));
             switch (hazard.Kind)
             {
-                case TaskHazard.Written: return "CTS0102 '" + hazard.Name + "' written by " + Tasks(hazard.Tasks);
-                case TaskHazard.Torn: return "CTS0103 '" + hazard.Name + "' (" + hazard.What + ") written by " + Tasks(hazard.Tasks) + ", read by " + Tasks(hazard.Readers);
-                case TaskHazard.Program: return "CTS0104 PROGRAM '" + hazard.Name + "' run by " + Tasks(hazard.Tasks);
-                default: return "CTS0104 instance '" + hazard.Name + "' called by " + Tasks(hazard.Tasks);
+                case TaskHazard.Written: return hazard.Rule + " '" + hazard.Name + "' written by " + Tasks(hazard.Tasks);
+                case TaskHazard.Torn: return hazard.Rule + " '" + hazard.Name + "' (" + hazard.What + ") written by " + Tasks(hazard.Tasks) + ", read by " + Tasks(hazard.Readers);
+                case TaskHazard.Program: return hazard.Rule + " PROGRAM '" + hazard.Name + "' run by " + Tasks(hazard.Tasks);
+                default: return hazard.Rule + " instance '" + hazard.Name + "' called by " + Tasks(hazard.Tasks);
             }
         }
 
