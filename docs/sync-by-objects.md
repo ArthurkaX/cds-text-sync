@@ -131,7 +131,10 @@ member's `Owner.Member.xml`) is not an object of its own: after the text,
 each MetaObject property it holds otherwise than the IDE (its access rights,
 say) is set on the text object (`objects.setproperties`, the IDE's object
 with the file's properties; deny key `sync_import_text`), and a removed file
-takes its properties out of the object. The pragma keeps the build settings
+takes its properties out of the object. Changing the access rights of an
+object that has some makes the IDE ask for a login of its Owner group: the
+import stops at that dialog (`cts dialog` names it), and once a person logs
+in the IDE finishes the write. The pragma keeps the build settings
 it holds and the folder: the file never overwrites them. An object `--force`
 makes again gets the properties too, and the file takes its new GUID. A field
 of its object outside the text (no property) is refused, naming it; a build
