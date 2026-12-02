@@ -3224,6 +3224,8 @@ namespace Cts.Agent.Tests
             Assert.Contains(AccessProperty, error);
             Assert.Contains("Modify " + gvlModify + " as " + methodModify, error);
             Assert.Contains("per object kind", error);
+            Assert.Contains(ImportCommand.Build(result).Details, line => line.StartsWith("unapplied FB_Valve.M_Toggle: ", StringComparison.Ordinal)
+                && line.Contains("Modify " + gvlModify + " as " + methodModify, StringComparison.Ordinal));
         }
 
         // *entry*'s access rights: Everyone may Modify, under the right id *right*, as CODESYS writes them.

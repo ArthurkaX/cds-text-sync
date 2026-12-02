@@ -468,6 +468,30 @@ namespace Cts.Agent.Tests
             AssertInStep(ide);
         }
 
+        // The same without --force: the import and its dry run refuse alike,
+        // saying the POU was deleted on disk and changed in the IDE and what
+        // settles it, before anything changes.
+        [Fact]
+        public void ImportRefusesAPouTheDiskDeletedAndTheIdeEditedSayingWhatSettlesIt()
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            ide.Move(ide.GuidOf("M_Toggle"), ide.AddFolder("Service", ServiceGuid, valve));
+            ExportFrom(ide);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.st"));
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            ide.Reply("objects.settext", new Dictionary<string, object> { { "guid", valve }, { "implementation", "; (* edited in the IDE *)" } });
+            ide.Calls.Clear();
+            var dry = RunOn(ide, "import", "--dry-run");
+            Assert.True(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var failure = Assert.Throws<CliFailure>(() => RunOn(ide, "import"));
+            Assert.Equal(dry["refused"], failure.Message);
+            Assert.Contains("FB_Valve: deleted on disk, changed in the IDE", failure.Message);
+            Assert.Contains("cts import --force deletes it", failure.Message);
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+            Assert.True(ide.Has(valve));
+        }
+
         // A file beside a POU's that does not parse, as the folder's file of one
         // below it or beside a folder file the disk deleted: the import and its
         // dry run refuse, naming the file, and change nothing.

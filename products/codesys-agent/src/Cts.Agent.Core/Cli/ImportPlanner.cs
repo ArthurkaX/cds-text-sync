@@ -531,7 +531,9 @@ namespace Cts.Cli
                         _work.ForcedDeletes.Add(deletedGuid); _work.ForcedDeletedNames.Add(record.Name);
                         continue;
                     }
-                    if (item == null) return Refused(_call, _work.Data, "cannot identify disk text for " + record.Name);
+                    if (item == null) return Refused(_call, _work.Data, record.IdeChanged
+                        ? record.Name + ": deleted on disk, changed in the IDE; put its file back to keep it, or cts import --force deletes it"
+                        : "cannot identify disk text for " + record.Name);
                     var guid = record.Guid;
                     if (string.IsNullOrEmpty(guid) && !_work.IdeByPath.TryGetValue(item.Key, out guid))
                         return Refused(_call, _work.Data, "cannot identify IDE object for " + record.Name);

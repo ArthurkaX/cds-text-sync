@@ -78,7 +78,8 @@ namespace Cts.Cli
             foreach (var key in new[] { "unapplied_objects", "conflicts", "overwritten_ide_changes", "merged", "to_disk", "ide_removed", "ide_new_members" })
                 foreach (var item in Values(data, key))
                     output.Detail(Tag(key, syncing) + " " + Name(item)
-                        + (key == "conflicts" && item is IDictionary<string, object> conflict && conflict.ContainsKey("path") ? " " + conflict["path"] : ""));
+                        + (key == "conflicts" && item is IDictionary<string, object> conflict && conflict.ContainsKey("path") ? " " + conflict["path"] : "")
+                        + (key == "unapplied_objects" && item is IDictionary<string, object> miss && miss.ContainsKey("error") ? ": " + miss["error"] : ""));
             foreach (var library in Items(data.ContainsKey("libraries_not_loaded") ? data["libraries_not_loaded"] : null))
                 output.Detail("library not loaded " + library["name"] + ": " + library["error"] + " (" + library["hint"] + ")");
             foreach (var item in ideKept) output.Detail(ComparePlanner.IdeChangedLine(item));
