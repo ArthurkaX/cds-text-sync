@@ -237,6 +237,15 @@ namespace Cts.Cli
                         _settings.Add("Folder");
                     }
                 }
+                // A folder below a POU the disk deleted goes once the members are
+                // out, the inner ones first; one that still holds a member stays.
+                var tree = _work.GoneMemberFolders.Count == 0 ? null : _call.Call("project.tree", new Dictionary<string, object>());
+                foreach (var folder in _work.GoneMemberFolders.OrderByDescending(folder => folder.Folder.Count(ch => ch == '/')))
+                {
+                    var held = Below(Lineage(tree, folder.Guid)?.Last() ?? new Dictionary<string, object>()).Where(node => !IsFolderNode(node)).Select(node => Convert.ToString(node["name"])).ToList();
+                    if (held.Count == 0) _call.Call("objects.delete", new Dictionary<string, object> { { "guid", folder.Guid } });
+                    else _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", folder.Guid }, { "name", folder.Folder }, { "path", folder.Path }, { "error", "it still holds " + string.Join(", ", held) } });
+                }
                 _readBack = _work.Writes.Count == 0 ? new List<IDictionary<string, object>>() : ReadBack(_call, _work.Writes);
             }
 
@@ -257,7 +266,7 @@ namespace Cts.Cli
             {
                 var target = _work.Created.TryGetValue(owner, out var made) ? made : _work.IdeByPath.TryGetValue(owner, out var held) ? held : null;
                 if (target == null || folder.Length == 0) return target;
-                var below = FindNode(_call.Call("project.tree", new Dictionary<string, object>()), target);
+                var below = Lineage(_call.Call("project.tree", new Dictionary<string, object>()), target)?.Last();
                 var ownerFile = At(_work.Parsed.Objects, owner)?.File;
                 var stem = ownerFile == null ? owner : Path.ChangeExtension(ownerFile, null).Replace('\\', '/');
                 var names = folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
@@ -281,12 +290,6 @@ namespace Cts.Cli
                     below = found;
                 }
                 return target;
-            }
-
-            static IDictionary<string, object> FindNode(IDictionary<string, object> node, string guid)
-            {
-                if (string.Equals(Convert.ToString(node.TryGetValue("guid", out var own) ? own : null), guid, StringComparison.OrdinalIgnoreCase)) return node;
-                return Items(node.TryGetValue("children", out var raw) ? raw : null).Select(child => FindNode(child, guid)).FirstOrDefault(found => found != null);
             }
 
             // Creates *item* with its text below its parent, one this run made or
@@ -594,6 +597,7 @@ namespace Cts.Cli
                     .Concat(_work.Deleted.Select(record => record.Path))
                     .Concat(_work.NativeDeletes.Select(record => record.Path))
                     .Concat(_work.NativeGone.Select(record => record.Path))
+                    .Concat(_work.GoneMemberFolders.Where(folder => !unappliedGuids.Contains(folder.Guid)).Select(folder => folder.Path))
                     .Concat(_settingsLanded.Where(write => !unappliedGuids.Contains(write.Guid)).Select(write => write.Record.Path))
                     .Concat(ideNativeFiles.Select(item => item.Path))
                     .Concat(ideRemovedFiles)
@@ -666,7 +670,8 @@ namespace Cts.Cli
                 output["updated_native_objects"] = _nativeWrites.Where(item => !item.Created).Select(item => item.Name).ToList();
                 output["updated_field_objects"] = _updatedFieldObjects;
                 output["updated_settings"] = _updatedSettings;
-                output["deleted_objects"] = _work.Deleted.Select(item => item.Name).Concat(_work.NativeDeletes.Select(item => item.Name)).Concat(_work.ForcedDeletedNames).Concat(_work.FolderDeletes.Select(Path.GetFileName)).ToList();
+                output["deleted_objects"] = _work.Deleted.Select(item => item.Name).Concat(_work.NativeDeletes.Select(item => item.Name)).Concat(_work.ForcedDeletedNames).Concat(_work.FolderDeletes.Select(Path.GetFileName))
+                    .Concat(_work.GoneMemberFolders.Where(folder => !unappliedGuids.Contains(folder.Guid)).Select(folder => folder.Folder.Split('/').Last())).ToList();
                 var createdObjects = output["created_objects"] as IList<object>;
                 if (createdObjects != null)
                     createdObjects = createdObjects.Concat(_madeMemberFolders.Select(folder => (object)new Dictionary<string, object> { { "name", folder.Name }, { "path", folder.Path } }))
@@ -676,7 +681,7 @@ namespace Cts.Cli
                 if (_work.Conflicts.Count == 0 && unappliedGuids.Count == 0 && !output.ContainsKey("ide_left") && !_work.Settling) ProjectSource.Mark(_call, _work.Folder, _work.View, output);
                 if (_call.Options.Params.ContainsKey("save") && _readBack.Count == 0 && _work.Conflicts.Count == 0
                     && (_work.Writes.Count > 0 || _work.Deleted.Count > 0 || _work.ForcedDeletes.Count > 0 || _work.FolderDeletes.Count > 0 || _work.Renames.Count > 0 || _settings.Count > 0
-                        || _nativeWrites.Count > 0 || _work.NativeDeletes.Count > 0 || _work.CreatedFolders.Count > 0 || _madeMemberFolders.Count > 0 || _updatedFieldObjects.Count > 0
+                        || _nativeWrites.Count > 0 || _work.NativeDeletes.Count > 0 || _work.GoneMemberFolders.Count > 0 || _work.CreatedFolders.Count > 0 || _madeMemberFolders.Count > 0 || _updatedFieldObjects.Count > 0
                         || _updatedSettings.Count > 0))
                 {
                     try { _call.Call("project.save", new Dictionary<string, object>()); output["saved"] = true; }

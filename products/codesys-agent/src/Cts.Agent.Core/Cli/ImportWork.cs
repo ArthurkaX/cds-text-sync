@@ -36,6 +36,10 @@ namespace Cts.Cli
             internal List<MergeFileEdit> MergeFiles, IdeToDisk;
             internal List<RenameText> Renames;
             internal List<MemberFolder> MemberFolders;
+            // The folders below a POU whose file the disk deleted, which go once their members are out.
+            internal List<MemberFolder> GoneMemberFolders;
+            // The IDE's tree as the plan read it, the folders below a POU in it.
+            internal IDictionary<string, object> IdeTree;
             // The IDE's folders the import deletes, deepest first, and of them those whose last object leaves.
             internal List<string> FolderDeletes, EmptiedFolders, FolderForms;
             internal Dictionary<string, string> Created;

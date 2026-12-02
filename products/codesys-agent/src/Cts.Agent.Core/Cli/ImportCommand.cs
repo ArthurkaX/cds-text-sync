@@ -203,10 +203,11 @@ namespace Cts.Cli
 
         // A folder below a POU whose file the disk has, Owner.Outer.Inner.xml
         // (*Path*): made below the POU *Owner* (its key) with the members,
-        // *Folder* its path below the POU ("Outer/Inner").
+        // *Folder* its path below the POU ("Outer/Inner"); or one whose file
+        // the disk deleted, the IDE's *Guid*.
         internal sealed class MemberFolder
         {
-            internal string Owner, Folder, Path;
+            internal string Owner, Folder, Path, Guid;
         }
 
         internal sealed class RenameText
@@ -406,6 +407,23 @@ namespace Cts.Cli
         }
 
         // The rows of a JSON array (the agent's replies carry List<object>).
+        // The nodes of the IDE's tree from *node* down to the one of *guid*,
+        // that one last; null where the tree has none.
+        static List<IDictionary<string, object>> Lineage(IDictionary<string, object> node, string guid)
+        {
+            if (node.TryGetValue("guid", out var own) && GuidKey(Convert.ToString(own)) == GuidKey(guid)) return new List<IDictionary<string, object>> { node };
+            var below = Items(node.TryGetValue("children", out var raw) ? raw : null).Select(child => Lineage(child, guid)).FirstOrDefault(found => found != null);
+            below?.Insert(0, node);
+            return below;
+        }
+
+        static bool IsFolderNode(IDictionary<string, object> node) =>
+            string.Equals(node.TryGetValue("type", out var type) ? Convert.ToString(type) : null, ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase);
+
+        // The nodes below one of the IDE's tree, all the way down.
+        static IEnumerable<IDictionary<string, object>> Below(IDictionary<string, object> node) =>
+            Items(node.TryGetValue("children", out var raw) ? raw : null).SelectMany(child => new[] { child }.Concat(Below(child)));
+
         static List<IDictionary<string, object>> Items(object raw) => (raw as System.Collections.IEnumerable)?.OfType<IDictionary<string, object>>().ToList() ?? new List<IDictionary<string, object>>();
 
         // The object at key; none for a null key.

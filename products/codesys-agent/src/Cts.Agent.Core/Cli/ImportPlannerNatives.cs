@@ -126,6 +126,7 @@ namespace Cts.Cli
             {
                 _work.NativeDeletes = new List<CompareRecord>();
                 _work.NativeGone = new List<CompareRecord>();
+                _work.GoneMemberFolders = new List<MemberFolder>();
                 _work.NativeImports = new List<CompareRecord>();
                 _work.NativeReplaces = new List<CompareRecord>();
                 _work.SettingsWrites = new List<SettingsWrite>();
@@ -160,7 +161,12 @@ namespace Cts.Cli
                     var found = InIde(record, fullPath, ref key, out var guid);
                     if (record.Category == "deleted")
                     {
-                        if (!found) { _work.NativeGone.Add(record); continue; }
+                        if (!found)
+                        {
+                            var refusal = PlanGone(record);
+                            if (refusal != null) return refusal;
+                            continue;
+                        }
                         if (path.EndsWith(".cds-object.xml", StringComparison.OrdinalIgnoreCase))
                             return Refused(_call, _work.Data, "removed " + path + ": a container goes with the objects below it");
                         if (_work.IdeByPath.Keys.Any(candidate => candidate.StartsWith(key + "/", StringComparison.OrdinalIgnoreCase)

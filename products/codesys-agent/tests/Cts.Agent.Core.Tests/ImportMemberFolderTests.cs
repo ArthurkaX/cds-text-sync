@@ -205,6 +205,108 @@ namespace Cts.Agent.Tests
             AssertInStep(ide);
         }
 
+        // A branch that took the member out of the folders below its POU and
+        // deleted them, their files gone: as a folder whose directory is gone,
+        // the import moves the member out first, then deletes each folder,
+        // the inner one first, and never the member.  An empty folder goes too.
+        [Theory]
+        [InlineData("Service", true)]
+        [InlineData("Service/Old", true)]
+        [InlineData("Service", false)]
+        public void ImportDeletesTheFoldersBelowAPouTheDiskDeletedOnceTheMemberIsOut(string folder, bool withMember)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            var toggle = ide.GuidOf("M_Toggle");
+            var names = folder.Split('/');
+            var guids = names.Select((name, index) => "f0000000-0000-0000-0000-00000000000" + (index + 1)).ToArray();
+            for (var index = 0; index < names.Length; index++) ide.AddFolder(names[index], guids[index], index == 0 ? valve : guids[index - 1]);
+            if (withMember) ide.Move(toggle, guids.Last());
+            ExportFrom(ide);
+            CheckOut(FixtureIde());
+            Assert.Empty(Directory.GetFiles(ValveDirectory, "FB_Valve.*.xml"));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Equal(guids.Reverse(), ide.Calls.Where(call => call.StartsWith("objects.delete ", StringComparison.Ordinal))
+                .Select(call => call.Split(' ').Single(part => part.StartsWith("guid=", StringComparison.Ordinal)).Substring("guid=".Length)));
+            Assert.All(guids, guid => Assert.False(ide.Has(guid), guid));
+            Assert.True(ide.Has(toggle));
+            if (withMember)
+                Assert.True(ide.Calls.FindIndex(call => call.StartsWith("objects.move ", StringComparison.Ordinal) && call.Contains(" guid=" + toggle + " ", StringComparison.Ordinal))
+                    < ide.Calls.FindIndex(call => call.StartsWith("objects.delete ", StringComparison.Ordinal)));
+            Assert.Contains(names[0], ((System.Collections.IEnumerable)result["deleted_objects"]).Cast<object>().Select(Convert.ToString));
+            AssertInStep(ide);
+        }
+
+        // A folder below a POU whose file is gone while the member's text keeps
+        // it there (its Folder pragma names it), or while the IDE has a member
+        // in it the disk does not: deleting the folder would take the member
+        // along, so the import and its dry run refuse, naming the member.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportRefusesToDeleteAFolderBelowAPouThatStillHoldsAMember(bool onlyTheIdeHasIt)
+        {
+            var ide = FixtureIde();
+            var service = ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve"));
+            ide.Move(ide.GuidOf("M_Toggle"), service);
+            if (onlyTheIdeHasIt)
+            {
+                var old = FixtureIde();
+                old.AddFolder("Service", ServiceGuid, old.GuidOf("FB_Valve"));
+                old.Delete(old.GuidOf("M_Toggle"));
+                ExportFrom(old);
+            }
+            else ExportFrom(ide);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var dry = RunOn(ide, "import", "--dry-run");
+            Assert.True(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var failure = Assert.Throws<CliFailure>(() => RunOn(ide, "import"));
+            Assert.Equal(dry["refused"], failure.Message);
+            Assert.Contains("FB_Valve.Service.xml", failure.Message);
+            Assert.Contains("M_Toggle", failure.Message);
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+            Assert.True(ide.Has(ServiceGuid));
+        }
+
+        // The disk deleted the outer folder's file but kept the inner one's: the
+        // inner folder would go with the outer, so the import refuses, naming
+        // the file it keeps.
+        [Fact]
+        public void ImportRefusesToDeleteAFolderBelowAPouWhoseInnerFoldersFileTheDiskKeeps()
+        {
+            var ide = FixtureIde();
+            var service = ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve"));
+            ide.AddFolder("Old", "f0000000-0000-0000-0000-000000000002", service);
+            ExportFrom(ide);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var failure = Assert.Throws<CliFailure>(() => RunOn(ide, "import"));
+            Assert.Contains("FB_Valve.Service.Old.xml", failure.Message);
+            Assert.DoesNotContain(ide.Calls, call => call.StartsWith("objects.delete ", StringComparison.Ordinal));
+            Assert.True(ide.Has(ServiceGuid));
+        }
+
+        // The IDE moved the member into the folder since the last sync while the
+        // disk deleted the folder's file: the import leaves what only the IDE
+        // changed, so the folder still holds the member and stays, named as not
+        // applied.
+        [Fact]
+        public void ImportLeavesAFolderBelowAPouTheDiskDeletedWhileTheIdeMovedAMemberIntoIt()
+        {
+            var old = FixtureIde();
+            old.AddFolder("Service", ServiceGuid, old.GuidOf("FB_Valve"));
+            ExportFrom(old);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var ide = FixtureIde();
+            ide.Move(ide.GuidOf("M_Toggle"), ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve")));
+            var result = RunOn(ide, "import");
+            Assert.DoesNotContain(ide.Calls, call => call.StartsWith("objects.delete ", StringComparison.Ordinal) || call.StartsWith("objects.move ", StringComparison.Ordinal));
+            Assert.True(ide.Has(ServiceGuid));
+            var missed = Assert.Single(((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<IDictionary<string, object>>());
+            Assert.Equal(ServiceGuid, missed["guid"]);
+            Assert.Contains("M_Toggle", Convert.ToString(missed["error"]));
+        }
+
         string ValveDirectory => Path.Combine(ViewFolder.Of(_root), "PLC_Stabur", "Plc Logic", "Application");
 
         static SnapshotIde FixtureIde() => new SnapshotIde(Path.Combine(Fixture, "snapshot.xml"));
@@ -292,6 +394,8 @@ namespace Cts.Agent.Tests
             }
 
             internal string GuidOf(string name) => Meta(Entries.Single(entry => Meta(entry, "Name") == name), "Guid");
+
+            internal bool Has(string guid) => Entry(guid) != null;
 
             internal string AddFolder(string name, string guid, string parentGuid)
             {
