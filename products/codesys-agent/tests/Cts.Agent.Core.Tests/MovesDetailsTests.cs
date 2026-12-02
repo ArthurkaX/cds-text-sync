@@ -186,6 +186,49 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_pace_that_is_not_an_interval_weighs_more_than_any_change_of_interval()
+        {
+            double Of(PlcTask from, PlcTask to) => Move(from, to).Severity();
+            var free = new PlcTask { Name = "TaskFree", Kind = "Freewheeling", Priority = 2 };
+            Assert.True(Of(Cyclic("TaskA", "1 ms", 2), Cyclic("TaskB", "10 s", 2)) < Of(Cyclic("TaskA", "1 ms", 2), free));
+        }
+
+        [Fact]
+        public void A_change_of_interval_shifts_as_far_either_way()
+        {
+            foreach (var (a, b) in new[] { ("10 ms", "100 ms"), ("10 ms", "15 ms"), ("2 ms", "5 ms"), ("20 ms", "50 ms") })
+                Assert.Equal(Move(Cyclic("TaskA", a, 2), Cyclic("TaskB", b, 2)).Shift().Item1, Move(Cyclic("TaskA", b, 2), Cyclic("TaskB", a, 2)).Shift().Item1);
+        }
+
+        [Fact]
+        public void Another_pace_of_the_same_kind_says_both_paces()
+        {
+            Assert.Equal("runs on event bStop instead of on event bStart: how often it runs changes",
+                Move(new PlcTask { Name = "TaskA", Kind = "Event", Event = "bStart", Priority = 2 }, new PlcTask { Name = "TaskB", Kind = "Event", Event = "bStop", Priority = 2 }).Warning());
+            Assert.Equal("runs every 10 ms instead of at a pace not known: how often it runs changes",
+                Move(new PlcTask { Name = "TaskA", Kind = "Cyclic", Priority = 2 }, Cyclic("TaskB", "10 ms", 2)).Warning());
+        }
+
+        [Fact]
+        public void A_priority_not_known_shifts_no_steps()
+        {
+            Assert.Equal(0, Move(new PlcTask { Name = "TaskA", Kind = "Cyclic", Interval = "10 ms" }, Cyclic("TaskB", "10 ms", 10)).Shift().Item2);
+        }
+
+        [Fact]
+        public void The_hint_draws_a_move_that_adds_nothing_before_a_milder_one_that_adds()
+        {
+            var hazard = new TaskHazard { Kind = TaskHazard.Written };
+            var clean = Move(Cyclic("TaskA", "10 ms", 2), Cyclic("TaskB", "20 ms", 2));
+            clean.Fixed = new List<TaskHazard> { hazard };
+            clean.Added = new List<TaskHazard>();
+            var adding = Move(Cyclic("TaskA", "10 ms", 2), Cyclic("TaskC", "10 ms", 2));
+            adding.Fixed = new List<TaskHazard> { hazard, hazard, hazard };
+            adding.Added = new List<TaskHazard> { hazard };
+            Assert.Same(clean, Cts.Cli.DiagramCommand.Drawn(new List<TaskMove> { adding, clean }));
+        }
+
+        [Fact]
         public void When_every_move_is_warned_of_the_hint_draws_the_mildest_of_those_shown()
         {
             // Fast=TaskSlow fixes most but halves the pace; Peer=TaskSlow fixes one, only less

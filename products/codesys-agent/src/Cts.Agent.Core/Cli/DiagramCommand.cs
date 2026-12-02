@@ -78,8 +78,8 @@ namespace Cts.Cli
                     + "of code that makes a hazard cts analyze reports (the program or function block with the access, else the nearest that calls the function, "
                     + "method or action with it, or the task's program) to another task of that hazard which leave fewer such hazards: those that "
                     + "add none first, then the most fixed, then the mildest warning (less urgent at the same pace, more urgent, a change of interval "
-                    + "the graver the larger, another kind of task; two add up), then the least change of rhythm, then the least code moved, each with what it "
-                    + "fixes and adds, and last a move to draw, the shown one with the mildest warning. CODE is a program of a task's list (it goes into TASK's list) or a function block (a program of TASK calls its "
+                    + "the graver the larger, a pace that is not an interval; they add up), then the least change of rhythm, then the least code moved, each with what it "
+                    + "fixes and adds, and last a move to draw, a shown one that adds nothing, with the mildest warning. CODE is a program of a task's list (it goes into TASK's list) or a function block (a program of TASK calls its "
                     + "instances); it moves with all it calls, for every instance. A function, method or action, or a program no task lists, runs in the task of the code "
                     + "that calls it, so it is never CODE. Each move says how often and how urgently the code runs before and after "
                     + "(runs every 2 ms instead of 50 ms, priority 1 instead of 10) and warns when TASK runs it twice as often or more, half as "
@@ -151,8 +151,7 @@ namespace Cts.Cli
                 if (name != null || since != null) throw Failure("tasks", "--moves takes no NAME and no --since: it weighs every hazard of the project as it is");
                 var found = now.Moves(Hidden(workspace, snapshot, current, "tasks"));
                 var listed = new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count, ["moves"] = found.Select(move => (object)TaskDiagram.Entry(move)).ToList(), ["project_view"] = workspace.View };
-                // The hint draws the shown move with the least weighty warning, the first of equals.
-                listed["draw"] = found.Take(MovesShown).OrderBy(move => move.Severity()).FirstOrDefault()?.ToString();
+                listed["draw"] = Drawn(found)?.ToString();
                 return Moved(listed, moves);
             }
             if (string.IsNullOrEmpty(since)) return Moved(Tasks(TaskDiagram.Render(now, moves.Count > 0 ? current : null, name), workspace, name), moves);
@@ -201,6 +200,12 @@ namespace Cts.Cli
 
         // The moves the answer is drawn with, as given, and what each does
         // to the code's rhythm.
+        // The move the hint draws: of the shown ones, one that adds nothing if
+        // there is one, then the one with the least weighty warning, the first
+        // of equals.
+        internal static TaskMove Drawn(List<TaskMove> found) =>
+            found.Take(MovesShown).OrderBy(move => move.Added.Count > 0).ThenBy(move => move.Severity()).FirstOrDefault();
+
         static IDictionary<string, object> Moved(IDictionary<string, object> data, List<TaskMove> moves)
         {
             if (moves.Count == 0) return data;

@@ -92,7 +92,7 @@ namespace Cts.Agent.Tests
             Assert.Equal("runs 3 times as often: its run time weighs on TaskFast's 500 ms cycle", literal.Warning());
             var free = Move(new PlcTask { Name = "TaskFree", Kind = "Freewheeling", Priority = 4 }, Cyclic("TaskFast", "10 ms", 4));
             Assert.Equal("runs every 10 ms instead of freewheeling, priority 4 as now", free.Rhythm());
-            Assert.Equal("runs in a cyclic task instead of a freewheeling one: how often it runs changes", free.Warning());
+            Assert.Equal("runs every 10 ms instead of freewheeling: how often it runs changes", free.Warning());
         }
 
         [Fact]

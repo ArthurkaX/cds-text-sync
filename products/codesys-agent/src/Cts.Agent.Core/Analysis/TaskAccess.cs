@@ -173,7 +173,8 @@ namespace Cts.Analysis
         // How much what Warning says weighs, 0 for nothing: less urgent at
         // the same pace 1, more urgent 2, an interval changed by a factor
         // 2 plus the factor's power of two (3 for twice, near 7 for 25
-        // times), another kind of task 10, since its pace is not known.
+        // times), another pace that is not an interval 100, more than any
+        // interval change, since how often it runs is not known.
         // Several add up: each is one more thing the code has to bear.
         internal double Severity() => Reasons().Values.Sum(reason => reason.Item2);
 
@@ -182,7 +183,7 @@ namespace Cts.Analysis
         {
             var faster = 1.0;
             var slower = 1.0;
-            string other = null;
+            PlcTask other = null;
             var urgent = false;
             var later = false;
             foreach (var from in From)
@@ -194,14 +195,14 @@ namespace Cts.Analysis
                     faster = Math.Max(faster, was.Value / now.Value);
                     slower = Math.Max(slower, now.Value / was.Value);
                 }
-                else if (!Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase)) other = Kind(from);
+                else if (!Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase)) other = from;
                 urgent |= To.Priority < from.Priority;
                 later |= To.Priority > from.Priority && (was.HasValue && was == now || !was.HasValue && Known(from) && Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase));
             }
             var reasons = new Dictionary<Change, Tuple<string, double>>();
             if (faster >= 2) reasons[Change.Faster] = Tuple.Create("runs " + Times(faster) + " as often: its run time weighs on " + To.Name + "'s " + To.Interval + " cycle", 2 + Math.Log(faster, 2));
             if (slower >= 2) reasons[Change.Slower] = Tuple.Create("runs " + Times(slower) + " less often: it reacts that much later", 2 + Math.Log(slower, 2));
-            if (other != null) reasons[Change.Kind] = Tuple.Create("runs in a " + Kind(To) + " task instead of a " + other + " one: how often it runs changes", 10.0);
+            if (other != null) reasons[Change.Kind] = Tuple.Create("runs " + Described(To) + " instead of " + Described(other) + ": how often it runs changes", 100.0);
             if (urgent) reasons[Change.Urgent] = Tuple.Create("more urgent: it now holds up the tasks it waited for", 2.0);
             if (later) reasons[Change.Later] = Tuple.Create("less urgent at the same pace: it now waits for the tasks it held up", 1.0);
             return reasons;
@@ -229,8 +230,8 @@ namespace Cts.Analysis
             {
                 var was = Milliseconds(from);
                 var now = Milliseconds(To);
-                factor = Math.Max(factor, was > 0 && now > 0 ? Math.Abs(Math.Log(now.Value / was.Value)) : Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase) ? 0 : double.MaxValue);
-                steps = Math.Max(steps, Math.Abs((To.Priority ?? 0) - (from.Priority ?? 0)));
+                factor = Math.Max(factor, was > 0 && now > 0 ? Math.Abs(Math.Log(now.Value) - Math.Log(was.Value)) : Pace(from).Equals(Pace(To), StringComparison.OrdinalIgnoreCase) ? 0 : double.MaxValue);
+                if (To.Priority.HasValue && from.Priority.HasValue) steps = Math.Max(steps, Math.Abs(To.Priority.Value - from.Priority.Value));
             }
             return Tuple.Create(factor, steps);
         }
@@ -243,6 +244,10 @@ namespace Cts.Analysis
             if (kind == "event" && !string.IsNullOrEmpty(task.Event)) return "on event " + task.Event;
             return kind;
         }
+
+        // The task's pace as Pace says it, or "at a pace not known" for a
+        // cyclic task without interval or a task of no kind.
+        static string Described(PlcTask task) => Known(task) ? Pace(task) : "at a pace not known";
 
         static string Kind(PlcTask task) => (task.Kind ?? "").ToLowerInvariant();
 
