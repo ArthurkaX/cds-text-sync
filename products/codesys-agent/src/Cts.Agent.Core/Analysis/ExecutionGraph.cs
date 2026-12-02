@@ -41,7 +41,8 @@ namespace Cts.Analysis
         // Caller -> callees, caller -> names that resolved to nothing, both
         // by lower-case qualified name; caller -> library symbols it calls
         // (an instance's type, a qualified function) as written; and every
-        // call's unit offset.
+        // call's unit offset, by the caller's id: programs of one name in two
+        // applications share a name, not a text.
         internal readonly Dictionary<string, SortedSet<string>> Calls = new Dictionary<string, SortedSet<string>>();
         internal readonly Dictionary<string, SortedSet<string>> Unresolved = new Dictionary<string, SortedSet<string>>();
         internal readonly Dictionary<string, SortedSet<string>> LibraryCalls = new Dictionary<string, SortedSet<string>>();
@@ -51,7 +52,7 @@ namespace Cts.Analysis
         readonly Dictionary<string, string> _globalTypes = new Dictionary<string, string>();
         // A GVL variable's type by its bare name, null for a name of several.
         readonly Dictionary<string, string> _bareTypes = new Dictionary<string, string>();
-        // Each property use, by caller and offset.
+        // Each property use, by the caller's id and offset.
         readonly HashSet<string> _properties = new HashSet<string>(StringComparer.Ordinal);
 
         internal ExecutionGraph(Snapshot snapshot)
@@ -89,8 +90,7 @@ namespace Cts.Analysis
         // Where unit calls a project object: its key and the call's offset.
         internal IEnumerable<Tuple<string, int>> CallSites(Unit unit)
         {
-            var key = Key(unit.QualifiedName);
-            if (!Calls.TryGetValue(key, out var callees) || !Sites.TryGetValue(key, out var sites)) return Enumerable.Empty<Tuple<string, int>>();
+            if (!Calls.TryGetValue(Key(unit.QualifiedName), out var callees) || !Sites.TryGetValue(unit.Id, out var sites)) return Enumerable.Empty<Tuple<string, int>>();
             return sites.Where(site => callees.Contains(site.Item1)).Select(site => Tuple.Create(site.Item1, site.Item2));
         }
 
@@ -103,7 +103,7 @@ namespace Cts.Analysis
         // a project callee's VAR_IN_OUT.
         internal IEnumerable<InOutArgument> InOut(Unit unit)
         {
-            if (!Sites.TryGetValue(Key(unit.QualifiedName), out var sites)) yield break;
+            if (!Sites.TryGetValue(unit.Id, out var sites)) yield break;
             var text = unit.Body.Text;
             // A property's use has no arguments.
             foreach (var site in sites.Where(site => site.Item3.EndsWith("(", StringComparison.Ordinal)))
@@ -138,8 +138,7 @@ namespace Cts.Analysis
         // and a bare name call the code's own.
         internal IEnumerable<InstanceCall> InstanceCalls(Unit unit)
         {
-            var key = Key(unit.QualifiedName);
-            if (!Calls.TryGetValue(key, out var callees) || !Sites.TryGetValue(key, out var sites)) yield break;
+            if (!Calls.TryGetValue(Key(unit.QualifiedName), out var callees) || !Sites.TryGetValue(unit.Id, out var sites)) yield break;
             foreach (var site in sites.Where(site => callees.Contains(site.Item1)))
             {
                 var member = _snapshot.ByName(site.Item1).FirstOrDefault(found => found.Kind == Kinds.Method || found.Kind == Kinds.Action || found.Kind == Kinds.PropertyGet || found.Kind == Kinds.PropertySet);
@@ -155,8 +154,7 @@ namespace Cts.Analysis
         // that runs it.
         internal IEnumerable<string> OwnCalls(Unit unit)
         {
-            var key = Key(unit.QualifiedName);
-            if (!Calls.TryGetValue(key, out var callees) || !Sites.TryGetValue(key, out var sites)) return Enumerable.Empty<string>();
+            if (!Calls.TryGetValue(Key(unit.QualifiedName), out var callees) || !Sites.TryGetValue(unit.Id, out var sites)) return Enumerable.Empty<string>();
             return sites.Where(site => callees.Contains(site.Item1) && !Through(site.Item3)).Select(site => site.Item1).Distinct(StringComparer.Ordinal);
         }
 
@@ -186,7 +184,6 @@ namespace Cts.Analysis
         {
             var section = unit.Body;
             if (section.IsEmpty) return;
-            var caller = Key(unit.QualifiedName);
             var locals = new Dictionary<string, string>();
             // An accessor's owner is the block or program of its property;
             // a variable of the unit's own hides the owner's.
@@ -221,23 +218,23 @@ namespace Cts.Analysis
                         if (extends.Success) target = extends.Groups[1].Value;
                     }
                     var method = Resolve(target != null ? target + "." + parts[parts.Length - 1] : parts[parts.Length - 1]);
-                    if (method != null) Add(caller, method, section.At(match.Index), match.Value); else AddUnresolved(caller, name, section.At(match.Index), match.Value);
+                    if (method != null) Add(unit, method, section.At(match.Index), match.Value); else AddUnresolved(unit, name, section.At(match.Index), match.Value);
                     continue;
                 }
                 if (head == "THIS" || head == "SUPER") continue;
                 var own = parts.Length == 1 ? Scopes(owner ?? unit).Select(scope => Resolve(scope + "." + name)).FirstOrDefault(found => found != null) : null;
-                if (own != null) { Add(caller, own, section.At(match.Index), match.Value); continue; }
+                if (own != null) { Add(unit, own, section.At(match.Index), match.Value); continue; }
                 var callee = Resolve(name);
-                if (callee != null) { Add(caller, callee, section.At(match.Index), match.Value); continue; }
+                if (callee != null) { Add(unit, callee, section.At(match.Index), match.Value); continue; }
                 var instance = InstanceType(name);
                 if (instance != null)
                 {
                     var fbType = ResolveType(instance);
-                    if (fbType != null) Add(caller, fbType, section.At(match.Index), match.Value);
+                    if (fbType != null) Add(unit, fbType, section.At(match.Index), match.Value);
                     // A declared instance of a type not in the view (a library
                     // FB) is not an unresolved call.
-                    else if (!locals.ContainsKey(Key(name)) && !Library.IsFunctionBlock(instance)) AddUnresolved(caller, instance, section.At(match.Index), match.Value);
-                    else AddLibrary(caller, instance);
+                    else if (!locals.ContainsKey(Key(name)) && !Library.IsFunctionBlock(instance)) AddUnresolved(unit, instance, section.At(match.Index), match.Value);
+                    else AddLibrary(unit, instance);
                     continue;
                 }
                 if (parts.Length > 1)
@@ -248,11 +245,11 @@ namespace Cts.Analysis
                     {
                         // A method call runs the method, not the block's body.
                         var method = Resolve(type + "." + parts[parts.Length - 1]);
-                        if (method != null) { Add(caller, method, section.At(match.Index), match.Value); continue; }
+                        if (method != null) { Add(unit, method, section.At(match.Index), match.Value); continue; }
                         var fbType = ResolveType(type);
-                        if (fbType != null) Add(caller, fbType, section.At(match.Index), match.Value);
-                        if (!Library.IsFunctionBlock(type)) AddUnresolved(caller, type + "." + parts[parts.Length - 1], section.At(match.Index), match.Value);
-                        else AddLibrary(caller, type);
+                        if (fbType != null) Add(unit, fbType, section.At(match.Index), match.Value);
+                        if (!Library.IsFunctionBlock(type)) AddUnresolved(unit, type + "." + parts[parts.Length - 1], section.At(match.Index), match.Value);
+                        else AddLibrary(unit, type);
                         continue;
                     }
                 }
@@ -260,11 +257,11 @@ namespace Cts.Analysis
                 {
                     // A bare standard function (LEFT, ADR) says little; a
                     // namespace-qualified one names its library.
-                    if (parts.Length > 1 || Library.IsFunctionBlock(name)) AddLibrary(caller, name);
+                    if (parts.Length > 1 || Library.IsFunctionBlock(name)) AddLibrary(unit, name);
                     continue;
                 }
-                if (_snapshot.LibraryProvides(name)) AddLibrary(caller, name);
-                else AddUnresolved(caller, name, section.At(match.Index), match.Value);
+                if (_snapshot.LibraryProvides(name)) AddLibrary(unit, name);
+                else AddUnresolved(unit, name, section.At(match.Index), match.Value);
             }
 
             // A property read runs its Get, one written its Set, in the
@@ -281,10 +278,10 @@ namespace Cts.Analysis
                 var start = path.Start;
                 if (self)
                 {
-                    var after = Dereferenced.Match(text, path.End);
-                    if (!after.Success) continue;
-                    names = Regex.Split(after.Groups["names"].Value, @"\s*\.\s*");
-                    start = after.Groups["names"].Index;
+                    var past = GlobalAccessIndex.Past(text, path);
+                    if (past == null) continue;
+                    names = past.Parts;
+                    start = past.Start;
                 }
                 IEnumerable<string> scopes = null;
                 string property = null;
@@ -318,16 +315,14 @@ namespace Cts.Analysis
                 if (accessor == null) continue;
                 // THIS^.fbAxis.P calls through fbAxis as fbAxis.P does.
                 var from = self && used > 1 ? start : path.Start;
-                Add(caller, accessor, section.At(from), text.Substring(from, end - from));
-                _properties.Add(caller + "\n" + section.At(from));
+                Add(unit, accessor, section.At(from), text.Substring(from, end - from));
+                _properties.Add(unit.Id + "\n" + section.At(from));
             }
         }
 
-        static readonly Regex Dereferenced = new Regex(@"\G\s*\^\s*\.\s*(?<names>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)");
-
         // Whether the unit's code reads or writes a property at the offset:
         // a call of its accessor, no use of the variable that holds it.
-        internal bool UsesProperty(Unit unit, int offset) => _properties.Contains(Key(unit.QualifiedName) + "\n" + offset);
+        internal bool UsesProperty(Unit unit, int offset) => _properties.Contains(unit.Id + "\n" + offset);
 
         // The key of the Set or the Get of the block's property, or null.
         string Accessor(string block, string property, bool set) => Resolve(block + "." + property + (set ? ".set" : ".get"));
@@ -359,29 +354,30 @@ namespace Cts.Analysis
             }
         }
 
-        void Add(string caller, string callee, int offset, string text)
+        void Add(Unit caller, string callee, int offset, string text)
         {
-            if (!Calls.TryGetValue(caller, out var set)) Calls[caller] = set = new SortedSet<string>(StringComparer.Ordinal);
-            set.Add(callee);
+            Named(Calls, caller).Add(callee);
             Site(caller, callee, offset, text);
         }
 
-        void AddUnresolved(string caller, string name, int offset, string text)
+        void AddUnresolved(Unit caller, string name, int offset, string text)
         {
             Site(caller, name, offset, text);
-            if (!Unresolved.TryGetValue(caller, out var set)) Unresolved[caller] = set = new SortedSet<string>(StringComparer.Ordinal);
-            set.Add(name);
+            Named(Unresolved, caller).Add(name);
         }
 
-        void AddLibrary(string caller, string name)
+        void AddLibrary(Unit caller, string name) => Named(LibraryCalls, caller).Add(name);
+
+        static SortedSet<string> Named(Dictionary<string, SortedSet<string>> names, Unit caller)
         {
-            if (!LibraryCalls.TryGetValue(caller, out var set)) LibraryCalls[caller] = set = new SortedSet<string>(StringComparer.Ordinal);
-            set.Add(name);
+            var key = Key(caller.QualifiedName);
+            if (!names.TryGetValue(key, out var set)) names[key] = set = new SortedSet<string>(StringComparer.Ordinal);
+            return set;
         }
 
-        void Site(string caller, string name, int offset, string text)
+        void Site(Unit caller, string name, int offset, string text)
         {
-            if (!Sites.TryGetValue(caller, out var list)) Sites[caller] = list = new List<Tuple<string, int, string>>();
+            if (!Sites.TryGetValue(caller.Id, out var list)) Sites[caller.Id] = list = new List<Tuple<string, int, string>>();
             list.Add(Tuple.Create(name, offset, text));
         }
     }

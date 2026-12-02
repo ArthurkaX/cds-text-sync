@@ -5,12 +5,14 @@ related: [CTS0103, CTS0104, CTS0096]
 
 ## What it is
 
-A GVL variable, or a variable of a program (`PROG.x` in other code, `x` in
-the program's own code, its methods, actions and property accessors; not
-its `VAR_TEMP`, made anew on each call, nor a `VAR_IN_OUT`, the caller's), that
+A GVL variable, or a variable of a program (`PROG.x` in other code, `x` or
+`THIS^.x` in the program's own code, its methods, actions and property
+accessors; not its `VAR_TEMP`, made anew on each call, nor a `VAR_IN_OUT`, the caller's), that
 the code of two or more tasks of one application assigns. What a task runs is its programs from the task configuration and everything
 their code calls: function blocks (by type, whichever instance), methods,
-actions and functions. Each task in the message lists the code that writes.
+actions and functions; of code in an application's folder, only that
+application's, whatever another application's code of the same name (its own
+`PLC_PRG`) calls. Each task in the message lists the code that writes.
 
 Only a part both tasks write counts: one task that writes `stCmd.xStart` and
 another that writes `stCmd.xStop` share nothing, while two `BIT` fields, two

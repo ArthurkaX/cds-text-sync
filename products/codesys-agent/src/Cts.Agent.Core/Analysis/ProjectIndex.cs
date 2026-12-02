@@ -121,20 +121,21 @@ namespace Cts.Analysis
 
         // The global a path in the unit's code starts with: GVL.x(.member),
         // PROG.x(.member), a bare x(.member) of the unit's program, else of
-        // a GVL. *used*: how many parts name it (GVL.x 2, x 1).
-        Tuple<Unit, VarMember> Resolve(Unit unit, string[] parts, out bool qualified, out int used)
+        // a GVL; past THIS^ (*self*) only the program's. *used*: how many
+        // parts name it (GVL.x 2, x 1).
+        Tuple<Unit, VarMember> Resolve(Unit unit, string[] parts, bool self, out bool qualified, out int used)
         {
             qualified = true;
             used = 1;
             var home = Home(unit);
-            // A method's own variable hides its program's.
-            var hidden = unit != home && unit.Members().Any(member => member.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase));
+            // A method's own variable hides its program's, not from THIS^.
+            var hidden = !self && unit != home && unit.Members().Any(member => member.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase));
             if (home != null && !hidden && home.Members().Any(member => member.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase)))
             {
                 var own = Kept(home, parts[0]);
                 return own == null ? null : Tuple.Create(home, own);
             }
-            if (Locals(unit).Contains(parts[0])) return null;
+            if (self || Locals(unit).Contains(parts[0])) return null;
             for (var count = parts.Length; count > 1; count--)
                 if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) { used = count; return found; }
             var program = parts.Length > 1 ? Program(unit, parts[0]) : null;
@@ -214,9 +215,11 @@ namespace Cts.Analysis
             var text = section.Text;
             var handed = _graph.InOut(unit).ToList();
             var once = Once(unit);
-            foreach (var path in Paths(text))
+            foreach (var named in Paths(text))
             {
-                var resolved = Resolve(unit, path.Parts, out var qualified, out var used);
+                // THIS^.x in a program's code names the program's x.
+                var path = Past(text, named) ?? named;
+                var resolved = Resolve(unit, path.Parts, path != named, out var qualified, out var used);
                 if (resolved == null) continue;
                 GlobalAccess Access(string field, bool write) => new GlobalAccess
                 {
@@ -258,7 +261,7 @@ namespace Cts.Analysis
             foreach (var call in _graph.InstanceCalls(unit))
                 foreach (var bound in Bound(unit, call, new List<string>(), out _))
                 {
-                    var resolved = Resolve(bound.Item1, bound.Item2.Parts, out var qualified, out var used);
+                    var resolved = Resolve(bound.Item1, bound.Item2.Parts, false, out var qualified, out var used);
                     if (resolved == null) continue;
                     var field = Below(bound.Item1.Body.Text, bound.Item2, used);
                     found.AddRange(Reached(bound.Item3).Select(part => Through(new GlobalAccess
@@ -385,7 +388,7 @@ namespace Cts.Analysis
             }
             else
             {
-                var global = Resolve(unit, parts, out _, out next);
+                var global = Resolve(unit, parts, false, out _, out next);
                 holder = global?.Item1;
                 member = global?.Item2;
             }
@@ -422,6 +425,20 @@ namespace Cts.Analysis
                 if (StBlocks.LabelsArgument(text, end) || StBlocks.Before(text, match.Index) is char open && (open == '(' || open == ',') && StBlocks.AssignsAt(text, end)) continue;
                 yield return new NamedPath { Parts = match.Groups["path"].Value.Split('.').Select(part => part.Trim()).ToArray(), Start = match.Index, End = end, Selectors = StBlocks.SelectorsEnd(text, end) };
             }
+        }
+
+        static readonly Regex Dereferenced = new Regex(@"\G\s*\^\s*\.\s*(?<names>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)");
+
+        // The path past THIS^. or SUPER^. (THIS^.fbAxis.P is fbAxis.P), or
+        // null where the path is not THIS or SUPER so followed.
+        internal static NamedPath Past(string text, NamedPath path)
+        {
+            var head = path.Parts[0].ToUpperInvariant();
+            var after = path.Parts.Length == 1 && (head == "THIS" || head == "SUPER") ? Dereferenced.Match(text, path.End) : null;
+            if (after == null || !after.Success) return null;
+            var names = after.Groups["names"];
+            var end = names.Index + names.Length;
+            return new NamedPath { Parts = Regex.Split(names.Value, @"\s*\.\s*"), Start = names.Index, End = end, Selectors = StBlocks.SelectorsEnd(text, end) };
         }
 
         static readonly Regex Literal = new Regex(@"\G\s*:=\s*(?<value>(?:[A-Z_]\w*#)?(?:TRUE|FALSE|[+-]?\d[\d_]*(?:\.[\d_]+)?(?:E[+-]?\d+)?|\d+#[0-9A-F_]+))\s*;", RegexOptions.IgnoreCase);

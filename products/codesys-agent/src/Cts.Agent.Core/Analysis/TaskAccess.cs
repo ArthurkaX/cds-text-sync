@@ -280,6 +280,8 @@ namespace Cts.Analysis
     internal sealed class TaskAccess
     {
         readonly List<PlcTask> Tasks;
+        // The folders of the tasks' applications, the deepest first.
+        readonly List<string> _folders;
         readonly Snapshot _snapshot;
         readonly ExecutionGraph _graph;
         readonly GlobalAccessIndex _globals;
@@ -301,14 +303,17 @@ namespace Cts.Analysis
             _accesses = accesses;
             _displays = displays ?? new DisplayReads(snapshot, graph, Accesses, (member, field) => Reach(member.Type, field ?? "").Item1);
             Tasks = tasks;
+            _folders = Tasks.Select(Folder).Where(folder => folder.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(folder => folder.Length).ToList();
             foreach (var task in Tasks)
             {
                 var queue = new Queue<string>();
                 foreach (var key in task.Programs.Select(program => graph.Resolve(program) ?? Program(snapshot, task, program)).Concat(task.Moved))
                     if (key != null && (!task.Away.Contains(key) || task.Moved.Contains(key)) && task.Reached.Add(key)) queue.Enqueue(key);
+                // What the units of a name the task can run call, not what
+                // another application's unit of that name calls.
                 while (queue.Count > 0)
-                    if (graph.Calls.TryGetValue(queue.Dequeue(), out var callees))
-                        foreach (var callee in callees.Where(callee => !task.Away.Contains(callee) && task.Reached.Add(callee))) queue.Enqueue(callee);
+                    foreach (var callee in snapshot.ByName(queue.Dequeue()).Where(unit => Runs(task, unit)).SelectMany(graph.CallSites).Select(site => site.Item1)
+                        .Where(callee => !task.Away.Contains(callee) && task.Reached.Add(callee))) queue.Enqueue(callee);
             }
         }
 
@@ -476,7 +481,7 @@ namespace Cts.Analysis
                                 if (shared.ByTask[b].Any(other => other.Write && !other.Once && Meet(write, other) && !Same(write, other)
                                     && !(write.Field.Equals(other.Field, StringComparison.OrdinalIgnoreCase) && OneValue(write, shared.ByTask[a]) && OneValue(other, shared.ByTask[b])))) writes.Add(write);
                     var writers = tasks.Where(task => shared.ByTask[task].Any(writes.Contains)).ToList();
-                    if (writers.Count > 1 && !OneProgram(writes))
+                    if (writers.Count > 1 && !OneProgram(writes, tasks))
                     {
                         hazards.Add(new TaskHazard { Kind = TaskHazard.Written, Unit = shared.Gvl, Shared = shared, Tasks = writers, Which = writes.Contains });
                         continue;
@@ -539,7 +544,7 @@ namespace Cts.Analysis
                                         found.Add(pair.Item2);
                                     }
                                 }
-                            if (found.Count == 0 || OneProgram(found)) continue;
+                            if (found.Count == 0 || OneProgram(found, tasks)) continue;
                             torn.UnionWith(found);
                             if (!writing.Contains(a)) writing.Add(a);
                             if (!readers.Contains(b)) readers.Add(b);
@@ -551,7 +556,7 @@ namespace Cts.Analysis
                 if (MayBeBlock(shared.Member.Type, blocks))
                     foreach (var callers in ByApplication(shared.With(IsCall)).Where(group => group.Count > 1))
                     {
-                        if (OneProgram(callers.SelectMany(task => shared.ByTask[task].Where(IsCall)))) continue;
+                        if (OneProgram(callers.SelectMany(task => shared.ByTask[task].Where(IsCall)), callers)) continue;
                         hazards.Add(new TaskHazard { Kind = TaskHazard.Instance, Unit = shared.Gvl, Shared = shared, Tasks = callers, Which = IsCall });
                     }
             }
@@ -562,13 +567,15 @@ namespace Cts.Analysis
         // whichever comes last; a bit set in a word is no value of the word.
         static bool Same(GlobalAccess a, GlobalAccess b) => a.Constant != null && b.Constant != null && GlobalAccessIndex.Value(a.Constant) == GlobalAccessIndex.Value(b.Constant) && a.Field.Equals(b.Field, StringComparison.OrdinalIgnoreCase);
 
-        // One program several tasks run is the program's hazard, not one of
-        // the variables its own code (body, actions, methods) reaches; its
-        // method or accessor another task calls is no such program.
-        bool OneProgram(IEnumerable<GlobalAccess> accesses)
+        // One program several tasks of the application of *tasks* run is the
+        // program's hazard, not one of the variables its own code (body,
+        // actions, methods) reaches; its method or accessor another task
+        // calls is no such program, nor is one of the POU pool another
+        // application runs too.
+        bool OneProgram(IEnumerable<GlobalAccess> accesses, List<PlcTask> tasks)
         {
             var code = accesses.Select(access => Program(access.Unit)).Distinct().ToList();
-            return code.Count == 1 && code[0]?.Kind == Kinds.Program && Running(code[0]).Count > 1;
+            return code.Count == 1 && code[0]?.Kind == Kinds.Program && Running(code[0]).Count(task => task.Application.Equals(tasks[0].Application, StringComparison.OrdinalIgnoreCase)) > 1;
         }
 
         Unit Program(Unit unit) => unit.Kind == Kinds.Program ? unit : _snapshot.InstanceOwner(unit);
@@ -734,11 +741,26 @@ namespace Cts.Analysis
         static string Program(Snapshot snapshot, PlcTask task, string name)
         {
             var named = snapshot.Units.Where(unit => unit.Kind == Kinds.Program && unit.Header.Success && unit.Header.Groups["name"].Value.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (named.Count > 1) named = named.Where(unit => unit.SourcePath.StartsWith(Folder(task), StringComparison.OrdinalIgnoreCase)).ToList();
+            return named.Count == 1 ? ExecutionGraph.Key(named[0].QualifiedName) : null;
+        }
+
+        // The folder of the task's application, with its slash
+        // ("Device/PLC Logic/Application/"), or "" when its file lies in none.
+        static string Folder(PlcTask task)
+        {
             var configuration = task.File.LastIndexOf('/');
             var application = configuration < 0 ? "" : task.File.Substring(0, configuration);
-            application = application.Contains("/") ? application.Substring(0, application.LastIndexOf('/') + 1) : "";
-            if (named.Count > 1) named = named.Where(unit => unit.SourcePath.StartsWith(application, StringComparison.OrdinalIgnoreCase)).ToList();
-            return named.Count == 1 ? ExecutionGraph.Key(named[0].QualifiedName) : null;
+            return application.Contains("/") ? application.Substring(0, application.LastIndexOf('/') + 1) : "";
+        }
+
+        // Whether the task can run the unit's code: code in an application's
+        // folder runs in that application's tasks alone, the POU pool's in
+        // any. Two applications may each have a PLC_PRG of their own.
+        bool Runs(PlcTask task, Unit unit)
+        {
+            var home = _folders.FirstOrDefault(folder => unit.SourcePath.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
+            return home == null || Folder(task).Equals(home, StringComparison.OrdinalIgnoreCase);
         }
 
         // Each unit key a task reaches, with the name of that task.
@@ -753,7 +775,7 @@ namespace Cts.Analysis
         internal int Count => Tasks.Count;
 
         // The tasks that run unit.
-        internal List<PlcTask> Running(Unit unit) => Tasks.Where(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName))).ToList();
+        internal List<PlcTask> Running(Unit unit) => Tasks.Where(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName)) && Runs(task, unit)).ToList();
 
         // "a", "a and b", "a, b and c".
         internal static string List(IEnumerable<string> items)

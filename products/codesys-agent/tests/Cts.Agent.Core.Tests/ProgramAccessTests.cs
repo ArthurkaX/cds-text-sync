@@ -246,6 +246,60 @@ namespace Cts.Agent.Tests
             Assert.Contains("'TaskSlow' (Other)", Assert.Single(found));
         }
 
+        const string App1 = "Device/PLC Logic/App1/", App2 = "Device/PLC Logic/App2/";
+
+        [Fact]
+        public void Programs_of_one_name_in_two_applications_each_run_their_own_code_and_what_it_calls()
+        {
+            // Only the second application's PLC_PRG writes, and calls a function that does.
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\n    nOther : INT;\nEND_VAR\n",
+                ["Bump.st"] = "FUNCTION Bump : BOOL\n// --- implementation ---\nGVL.nOther := GVL.nOther + 1;\n",
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\nVAR\n    n : INT;\nEND_VAR\n// --- implementation ---\nn := GVL.nCount;\n",
+                [App1 + "Aux.st"] = "PROGRAM Aux\n// --- implementation ---\nGVL.nCount := 1;\nGVL.nOther := 1;\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\nBump();\n",
+                [App2 + "Other.st"] = "PROGRAM Other\n// --- implementation ---\nGVL.nCount := 0;\n",
+            };
+            var found = Find("CTS0102", files, ("Main1", "PLC_PRG", "App1"), ("Aux1", "Aux", "App1"), ("Main2", "PLC_PRG", "App2"), ("Other2", "Other", "App2"));
+            Assert.Contains("'Main2' (PLC_PRG) and 'Other2' (Other)", Assert.Single(found));
+        }
+
+        [Fact]
+        public void A_program_method_another_task_calls_races_the_program_whatever_another_application_runs()
+        {
+            const string main = "PROGRAM PLC_PRG\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\nEND_PROGRAM\n\nMETHOD Reset\n// --- implementation ---\nGVL.nCount := 0;\nEND_METHOD\n";
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n",
+                [App1 + "PLC_PRG.st"] = main,
+                [App1 + "Aux.st"] = "PROGRAM Aux\n// --- implementation ---\nPLC_PRG.Reset();\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+            };
+            var tasks = new[] { ("Main1", "PLC_PRG", "App1"), ("Aux1", "Aux", "App1"), ("Main2", "PLC_PRG", "App2") };
+            Assert.Contains("'Main1' (PLC_PRG) and 'Aux1' (PLC_PRG.Reset)", Assert.Single(Find("CTS0102", files, tasks)));
+            // One program of the POU pool both applications run.
+            files.Remove(App1 + "PLC_PRG.st");
+            files.Remove(App2 + "PLC_PRG.st");
+            files["PLC_PRG.st"] = main;
+            Assert.Contains("'Main1' (PLC_PRG) and 'Aux1' (PLC_PRG.Reset)", Assert.Single(Find("CTS0102", files, tasks)));
+        }
+
+        [Fact]
+        public void A_call_is_read_in_the_text_of_its_own_program_not_of_another_application_program_of_its_name()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    aBuf : ARRAY[0..9] OF INT;\nEND_VAR\n",
+                ["FB_Fill.st"] = Fill,
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\nVAR\n    nA : INT;\n    nB : INT;\n    nC : INT;\n    nD : INT;\n    nE : INT;\nEND_VAR\n// --- implementation ---\nnA := 1;\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\nVAR\n    fb : FB_Fill;\nEND_VAR\n// --- implementation ---\nfb(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n",
+                [App2 + "Other.st"] = "PROGRAM Other\n// --- implementation ---\nPLC_PRG.fb.Clear();\n",
+            };
+            var found = Find("CTS0102", files, ("Main1", "PLC_PRG", "App1"), ("Main2", "PLC_PRG", "App2"), ("Other2", "Other", "App2"));
+            Assert.Contains("'Main2' (PLC_PRG) and 'Other2' (Other)", Assert.Single(found));
+        }
+
         [Fact]
         public void A_property_set_through_an_instance_writes_no_part_of_the_instance()
         {
@@ -342,6 +396,47 @@ namespace Cts.Agent.Tests
         {
             var found = Find("CTS0102", Files("    nSpeed : INT;\n", "NSPEED := nSpeed + 1;\n", "fast.nspeed := 0;\n"));
             Assert.Equal("Fast.nSpeed", Name(Assert.Single(found)));
+        }
+
+        [Fact]
+        public void A_program_variable_named_through_this_in_a_method_or_accessor_is_the_program_variable()
+        {
+            var files = Files("    nSpeed : INT;\n", "Count();\n", "Fast.nSpeed := 0;\n");
+            files["Fast.st"] += "\n\nMETHOD Count\n// --- implementation ---\nTHIS^.nSpeed := THIS^.nSpeed + 1;\nEND_METHOD\n";
+            Assert.Contains("'TaskFast' (Fast.Count) and 'TaskSlow' (Slow)", Assert.Single(Find("CTS0102", files)));
+            // A variable of the method's own does not hide it from THIS^.
+            files["Fast.st"] = files["Fast.st"].Replace("METHOD Count\n", "METHOD Count\nVAR\n    nSpeed : INT;\nEND_VAR\n");
+            Assert.Equal("Fast.nSpeed", Name(Assert.Single(Find("CTS0102", files))));
+            // Written by the program's Set, which the program and another task call.
+            files = Files("    nMode : INT;\n", "P_Mode := 1;\n", "Fast.P_Mode := 2;\n");
+            files["Fast.st"] += Mode.Replace("nMode := P_Mode;", "THIS^.nMode := P_Mode;");
+            Assert.Contains("'TaskFast' (Fast.P_Mode.Set) and 'TaskSlow' (Fast.P_Mode.Set)", Assert.Single(Find("CTS0102", files)));
+        }
+
+        [Fact]
+        public void A_program_structure_read_through_this_by_a_method_another_task_calls_is_torn()
+        {
+            var files = Files("    stPos : ST_Pos;\n", "stPos.x := stPos.x + 1;\nstPos.y := stPos.y + 1;\n", "n := Fast.Sum();\n", ("ST_Pos.st", Position));
+            files["Fast.st"] += "\n\nMETHOD Sum : INT\n// --- implementation ---\nSum := THIS^.stPos.x + THIS^.stPos.y;\nEND_METHOD\n";
+            Assert.Contains("read by 'TaskSlow' (Fast.Sum)", Assert.Single(Find("CTS0103", files)));
+        }
+
+        [Fact]
+        public void A_program_instance_named_through_this_runs_its_property_and_method_in_the_calling_task()
+        {
+            const string work = "\n\nMETHOD Work\n// --- implementation ---\nTHIS^.fb.P_Speed := 5;\nEND_METHOD\n";
+            var files = Files("    fb : FB_Axis;\n", "fb(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n", "Fast.Work();\n", ("FB_Axis.st", Axis.Replace("GVL.nCount := P_Speed;\n", "")));
+            files["Fast.st"] += work;
+            var found = Assert.Single(Find("CTS0102", files));
+            Assert.Equal("GVL.aBuf", Name(found));
+            Assert.Contains("'TaskSlow' (Fast.Work)", found);
+            // Set from two tasks it runs in both, and writes no part of the instance.
+            files = Files("    fb : FB_Axis;\n", "Work();\n", "Fast.Work();\n", ("FB_Axis.st", Axis.Replace("aBuf[0] := P_Speed;\n", "")));
+            files["Fast.st"] += work;
+            Assert.Equal("GVL.nCount", Name(Assert.Single(Find("CTS0102", files))));
+            files = Files("    fb : FB_Fill;\n", "fb(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n", "Fast.Work();\n", ("FB_Fill.st", Fill));
+            files["Fast.st"] += work.Replace("THIS^.fb.P_Speed := 5;", "THIS^.fb.Clear();");
+            Assert.Contains("'TaskSlow' (Fast.Work)", Assert.Single(Find("CTS0102", files)));
         }
 
         [Fact]

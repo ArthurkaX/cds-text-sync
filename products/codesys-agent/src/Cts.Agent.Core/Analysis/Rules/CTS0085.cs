@@ -28,7 +28,7 @@ namespace Cts.Analysis.Rules
                 var candidates = new List<Tuple<string, int, string, string>>();
                 foreach (var caller in component.OrderBy(name => name, StringComparer.Ordinal))
                 {
-                    if (!context.Graph.Sites.TryGetValue(caller, out var sites)) continue;
+                    if (!context.Graph.Sites.TryGetValue(units[caller].Id, out var sites)) continue;
                     foreach (var site in sites.Where(site => component.Contains(site.Item1)))
                     {
                         var returnPath = Path(site.Item1, caller, edges, component);
