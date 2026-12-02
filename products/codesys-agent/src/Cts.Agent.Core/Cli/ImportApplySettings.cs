@@ -141,7 +141,9 @@ namespace Cts.Cli
                 .GroupBy(TextSettings.Key, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
         // The build fields the pragma holds stay as the text set them: the
-        // file's build property takes the IDE's values of those.
+        // file's build property takes the IDE's values of those, its default
+        // where the IDE has none (the text said none), and one the file lacks
+        // goes in, as the IDE reads the whole property from the file.
         static void TakePragmaBuild(XElement disk, XElement ide)
         {
             if (disk == null) return;
@@ -150,12 +152,17 @@ namespace Cts.Cli
             var value = mine?.Elements().FirstOrDefault(element => element.Name.LocalName == "Value");
             if (value == null) return;
             var heldValue = held?.Elements().FirstOrDefault(element => element.Name.LocalName == "Value");
-            foreach (var field in value.Descendants().Where(element => element.Attribute("Name") != null && TextSettings.InPragma("BuildProperty", element)).ToList())
+            foreach (var setting in StPragma.Settings.Where(setting => setting.Prop == "BuildProperty"))
             {
-                var same = heldValue?.Descendants().FirstOrDefault(element => !element.HasElements && (string)element.Attribute("Name") == (string)field.Attribute("Name"));
-                if (same != null) field.Value = same.Value;
+                var field = BuildField(value, setting.Name);
+                var same = BuildField(heldValue, setting.Name);
+                if (field == null && same != null) (value.Elements().FirstOrDefault() ?? value).Add(new XElement(same));
+                else if (field != null && TextSettings.InPragma("BuildProperty", field)) field.Value = same?.Value ?? setting.Default;
             }
         }
+
+        static XElement BuildField(XElement value, string name) =>
+            value?.Descendants().FirstOrDefault(element => !element.HasElements && (string)element.Attribute("Name") == name);
 
         // The entry `objects.setproperties` reads the properties from: the
         // IDE's object as it is, its MetaObject holding the file's *properties*.

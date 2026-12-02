@@ -176,8 +176,12 @@ namespace Cts.Cli
             internal void ApplyTexts()
             {
                 CreatePlaces();
-                foreach (var rename in _work.Renames.Where(rename => !rename.WithParent))
+                foreach (var rename in _work.Renames)
                 {
+                    // A member that goes along with its renamed owner keeps its guid
+                    // there, which its settings find by its new key.
+                    _work.IdeByPath[rename.Item.Key] = rename.Guid;
+                    if (rename.WithParent) continue;
                     // A new member of the renamed object is made below it.
                     _work.Created[rename.Item.Key] = rename.Guid;
                     var parent = ParentKey(rename.Item.Key);

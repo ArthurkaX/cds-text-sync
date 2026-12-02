@@ -436,9 +436,9 @@ namespace Cts.Cli
             var snapshot = Path.Combine(Path.GetTempPath(), "cts-import-" + System.Guid.NewGuid().ToString("N") + ".xml");
             try
             {
-                var guids = files.Select(file => file.Guid).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                call.Call("project.export", new Dictionary<string, object> { { "path", snapshot }, { "guids", guids } });
-                var entries = SnapshotReader.Read(snapshot).Nodes;
+                var guids = files.Where(file => file.Guid != null).Select(file => file.Guid).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (guids.Length > 0) call.Call("project.export", new Dictionary<string, object> { { "path", snapshot }, { "guids", guids } });
+                var entries = guids.Length > 0 ? SnapshotReader.Read(snapshot).Nodes : new Dictionary<string, Cts.Sync.ProjectNode>();
                 // An alarm group's .csv needs the text list of its messages too.
                 var messages = files.Where(file => file.Csv && entries.ContainsKey(GuidKey(file.Guid))).Select(file => ViewExport.AlarmMessagesGuid(entries[GuidKey(file.Guid)].Entry))
                     .Where(guid => guid != null && !entries.ContainsKey(guid)).Distinct().ToArray();
@@ -449,8 +449,14 @@ namespace Cts.Cli
                 }
                 foreach (var file in files.GroupBy(file => file.Path, StringComparer.OrdinalIgnoreCase).Select(group => group.First()))
                 {
-                    if (!entries.TryGetValue(GuidKey(file.Guid), out var node)) continue;
                     var full = Path.Combine(view, file.Path.Replace('/', Path.DirectorySeparatorChar));
+                    // The settings of an object the IDE deleted: it has none, so the file goes.
+                    if (file.Guid == null)
+                    {
+                        if (file.Settings && File.Exists(full) && stamps.Delete(full)) written.Add(file.Path);
+                        continue;
+                    }
+                    if (!entries.TryGetValue(GuidKey(file.Guid), out var node)) continue;
                     if (file.Settings && !TextSettings.Outside(node.Entry))
                     {
                         if (File.Exists(full) && stamps.Delete(full)) written.Add(file.Path);

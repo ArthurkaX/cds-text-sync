@@ -21,8 +21,15 @@ namespace Cts.Cli
                 if (path.EndsWith(".cds-object.xml", StringComparison.OrdinalIgnoreCase)) return null;
                 var key = Path.ChangeExtension(path, null).Replace('\\', '/');
                 var directory = ParentKey(key);
-                var dotted = (directory.Length == 0 ? "" : directory + "/") + Path.GetFileName(key).Replace('.', '/');
-                return new[] { key, dotted }.FirstOrDefault(candidate =>
+                var parts = Path.GetFileName(key).Split('.');
+                // A member's is Owner.Member.xml (an accessor's Owner.Property.Get.xml), and
+                // one in a folder below its POU has the folder in the name too
+                // (Owner.Folder.Member.xml), which its key leaves out: the owner, then
+                // the dot-parts after the folder's, the longest first, as a folder's
+                // name may hold a dot.
+                var members = Enumerable.Range(1, parts.Length - 1).Select(skip =>
+                    (directory.Length == 0 ? "" : directory + "/") + parts[0] + "/" + string.Join("/", parts.Skip(skip)));
+                return new[] { key }.Concat(members).FirstOrDefault(candidate =>
                     new[] { _work.Parsed.Objects, _work.IdeObjects, _baseObjects }.Any(objects => At(objects, candidate) != null));
             }
 
@@ -36,14 +43,21 @@ namespace Cts.Cli
                 var path = record.Path;
                 var onDisk = File.Exists(ViewFile(path));
                 var item = At(_work.Parsed.Objects, owner);
-                // The file of an object that leaves the folder goes with it.
+                var force = _work.HasBase && _call.Options.Params.ContainsKey("force");
+                // The file of an object that leaves the folder goes with it, out of the
+                // base too, or a later sync would write it back.  The object goes with
+                // its text: an edit the IDE made of its settings goes only with --force,
+                // as one of its text does.
                 if (item == null)
                 {
-                    if (!onDisk || record.Category == "ide_changed") return null;
-                    return Refused(_call, _work.Data, record.Category + " " + path + ": the settings of " + owner
+                    if (record.Category == "ide_changed") return null;
+                    if (onDisk) return Refused(_call, _work.Data, record.Category + " " + path + ": the settings of " + owner
                         + ", which has no text in the folder; remove the file too, or put the text back");
+                    if (record.IdeChanged && !force)
+                        return Refused(_call, _work.Data, path + ": deleted on disk with the text of " + owner + ", changed in the IDE; cts import --force deletes the object");
+                    _work.NativeGone.Add(record);
+                    return null;
                 }
-                var force = _work.HasBase && _call.Options.Params.ContainsKey("force");
                 // Settings only the IDE changed: sync writes them to disk, import leaves them.
                 if (record.Category == "ide_changed" && !force) return null;
                 if (record.IdeChanged && record.Merged == null && !force)
