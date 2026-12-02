@@ -248,27 +248,19 @@ namespace Cts.Docs
         {
             var graph = new ExecutionGraph(snapshot);
             DocSymbol Symbol(string key) => byKey.TryGetValue(key, out var symbol) ? symbol : null;
-            foreach (var calls in graph.Calls)
-            {
-                var caller = Symbol(calls.Key);
-                if (caller == null) continue;
-                foreach (var callee in calls.Value.Select(Symbol).Where(callee => callee != null && callee != caller))
-                {
-                    caller.Calls.Add(callee.Name);
-                    callee.CalledBy.Add(caller.Name);
-                }
-            }
-            foreach (var outside in graph.Unresolved.Concat(graph.LibraryCalls))
-            {
-                var caller = Symbol(outside.Key);
-                if (caller != null) caller.Calls.UnionWith(outside.Value.Select(library));
-            }
             var globals = new GlobalAccessIndex(snapshot, graph);
             foreach (var reached in new TaskAccess(snapshot, graph, globals).Reached()) Symbol(reached.Key)?.Tasks.Add(reached.Value);
             foreach (var unit in snapshot.Units)
             {
                 var symbol = Symbol(unit.QualifiedName);
                 if (symbol == null) continue;
+                foreach (var callee in graph.CallSites(unit).Select(site => Symbol(site.Item1)).Where(callee => callee != null && callee != symbol))
+                {
+                    symbol.Calls.Add(callee.Name);
+                    callee.CalledBy.Add(symbol.Name);
+                }
+                foreach (var outside in new[] { graph.Unresolved, graph.LibraryCalls })
+                    if (outside.TryGetValue(unit.Id, out var names)) symbol.Calls.UnionWith(names.Select(library));
                 // A program's own code using its variables uses nothing outside.
                 foreach (var access in globals.AccessesFor(unit).Where(access => !access.Handed && access.Global != (snapshot.InstanceOwner(unit) ?? unit)))
                 {

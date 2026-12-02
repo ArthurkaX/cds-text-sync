@@ -334,7 +334,7 @@ namespace Cts.Analysis
                 var listed = Listed(to.Application);
                 var run = _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)
                         && (unit.Display().Equals(move.Code, StringComparison.OrdinalIgnoreCase) || unit.QualifiedName.Equals(move.Code, StringComparison.OrdinalIgnoreCase)))
-                    .Where(unit => mates.Any(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName)))).ToList();
+                    .Where(unit => mates.Any(task => Reaches(task, unit))).ToList();
                 var code = run.FirstOrDefault(unit => Movable(unit, listed)) ?? (run.Count > 0
                     ? throw new InvalidOperationException(move.Code + " is " + (run[0].Kind == Kinds.Action ? "an " : "a ") + run[0].Kind.Replace("_get", "").Replace("_set", "")
                         + (run[0].Kind == Kinds.Program ? " no task lists" : "")
@@ -374,22 +374,23 @@ namespace Cts.Analysis
             var before = ByKey(this);
             var moves = new List<TaskMove>();
             var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var callers = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            foreach (var pair in _graph.Calls)
-                foreach (var callee in pair.Value)
+            // The units that call each key, from each one's own text: a
+            // program of one name in another application calls apart.
+            var callers = new Dictionary<string, List<Unit>>(StringComparer.Ordinal);
+            foreach (var unit in _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)))
+                foreach (var callee in _graph.CallSites(unit).Select(site => site.Item1).Distinct(StringComparer.Ordinal))
                 {
-                    if (!callers.TryGetValue(callee, out var list)) callers[callee] = list = new List<string>();
-                    list.Add(pair.Key);
+                    if (!callers.TryGetValue(callee, out var list)) callers[callee] = list = new List<Unit>();
+                    list.Add(unit);
                 }
-            var units = _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind)).GroupBy(unit => ExecutionGraph.Key(unit.QualifiedName)).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
             foreach (var hazard in Hazards.Where(hazard => !hidden(hazard)))
             {
                 var involved = hazard.Tasks.Concat(hazard.Readers).Distinct().ToList();
                 foreach (var from in involved)
                 {
                     var listed = Listed(from.Application);
-                    var code = Movers(hazard.Shared == null ? new List<Unit> { hazard.Unit } : hazard.Shared.ByTask[from].Select(access => access.Unit), from, callers, units, listed);
-                    code.AddRange(_snapshot.Units.Where(unit => unit.Kind == Kinds.Program && listed.Contains(ExecutionGraph.Key(unit.QualifiedName)) && from.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName))));
+                    var code = Movers(hazard.Shared == null ? new List<Unit> { hazard.Unit } : hazard.Shared.ByTask[from].Select(access => access.Unit), from, callers, listed);
+                    code.AddRange(_snapshot.Units.Where(unit => unit.Kind == Kinds.Program && listed.Contains(ExecutionGraph.Key(unit.QualifiedName)) && Reaches(from, unit)));
                     foreach (var unit in code.Distinct())
                         foreach (var to in involved.Where(task => task != from && tried.Add(task.Application + "\n" + unit.Id + "\n" + task.Name)))
                         {
@@ -419,16 +420,17 @@ namespace Cts.Analysis
         // the task calls. For a function, method or action, a program no
         // task lists, and a block called from all over the task, the nearest
         // such callers.
-        static List<Unit> Movers(IEnumerable<Unit> code, PlcTask from, Dictionary<string, List<string>> callers, Dictionary<string, Unit> units, HashSet<string> listed)
+        List<Unit> Movers(IEnumerable<Unit> code, PlcTask from, Dictionary<string, List<Unit>> callers, HashSet<string> listed)
         {
             var found = new List<Unit>();
-            var queue = new Queue<string>(code.Select(unit => ExecutionGraph.Key(unit.QualifiedName)));
-            var seen = new HashSet<string>(queue, StringComparer.Ordinal);
+            var queue = new Queue<Unit>(code);
+            var seen = new HashSet<Unit>(queue);
             while (queue.Count > 0)
             {
-                var key = queue.Dequeue();
-                var calling = callers.TryGetValue(key, out var list) ? list.Where(caller => from.Reached.Contains(caller)).ToList() : new List<string>();
-                if (units.TryGetValue(key, out var unit) && Movable(unit, listed) && (listed.Contains(key) || calling.Count <= 1)) { found.Add(unit); continue; }
+                var unit = queue.Dequeue();
+                var key = ExecutionGraph.Key(unit.QualifiedName);
+                var calling = callers.TryGetValue(key, out var list) ? list.Where(caller => Reaches(from, caller)).ToList() : new List<Unit>();
+                if (Movable(unit, listed) && (listed.Contains(key) || calling.Count <= 1)) { found.Add(unit); continue; }
                 foreach (var caller in calling.Where(seen.Add)) queue.Enqueue(caller);
             }
             return found;
@@ -775,7 +777,10 @@ namespace Cts.Analysis
         internal int Count => Tasks.Count;
 
         // The tasks that run unit.
-        internal List<PlcTask> Running(Unit unit) => Tasks.Where(task => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName)) && Runs(task, unit)).ToList();
+        internal List<PlcTask> Running(Unit unit) => Tasks.Where(task => Reaches(task, unit)).ToList();
+
+        // Whether the task runs the unit: reaches its name, in its application.
+        bool Reaches(PlcTask task, Unit unit) => task.Reached.Contains(ExecutionGraph.Key(unit.QualifiedName)) && Runs(task, unit);
 
         // "a", "a and b", "a, b and c".
         internal static string List(IEnumerable<string> items)

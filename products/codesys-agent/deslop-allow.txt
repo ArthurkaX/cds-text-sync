@@ -17,7 +17,6 @@ field-leak Cts.Agent.Core.Agent.ModalWindow::Visible
 field-leak Cts.Agent.Core.Agent.Router::Modal
 field-leak Cts.Agent.Core.Analysis.AnalyzeConfig::FailOn
 field-leak Cts.Agent.Core.Analysis.AnalyzeConfig::Incomplete
-field-leak Cts.Agent.Core.Analysis.ExecutionGraph::Unresolved
 field-leak Cts.Agent.Core.Analysis.RuleContext::Active
 field-leak Cts.Agent.Core.Analysis.RuleContext::Snapshot
 field-leak Cts.Agent.Core.Analysis.Snapshot::Diagnostics

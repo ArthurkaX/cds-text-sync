@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Cts.Analysis;
+using Cts.Docs;
+using Xunit;
+
+namespace Cts.Agent.Tests
+{
+    // Two applications of one project each have a POU of one name (their own
+    // PLC_PRG): what one calls is no call of the other's, for a recursion, a
+    // task drawing or a move.
+    public class ApplicationCallsTests
+    {
+        const string App1 = "Device/PLC Logic/App1/", App2 = "Device/PLC Logic/App2/";
+
+        // The project's code with tasks (name, program, application), each a
+        // priority and a period apart.
+        static T With<T>(Dictionary<string, string> files, (string task, string program, string application)[] tasks, Func<RuleContext, T> ask)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "cts-application-calls-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var priority = 1;
+                foreach (var (task, program, application) in tasks) AnalyzeTests.WriteTask(root, task, priority++, program.Split('+'), application);
+                return ask(new RuleContext(Snapshot.Build(root, files).Built(), new AnalyzeConfig()));
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        static List<string> Recursions(Dictionary<string, string> files) => With(files, new[] { ("Main1", "PLC_PRG", "App1"), ("Main2", "PLC_PRG", "App2") }, context =>
+        {
+            context.Active = RuleCatalog.All.Single(rule => rule.Id == "CTS0085");
+            return context.Active.Check(context).Select(finding => finding.Message).ToList();
+        });
+
+        [Fact]
+        public void A_recursion_runs_through_the_calls_of_one_application_not_through_a_same_named_program_of_another()
+        {
+            // PLC_PRG calls Step in the first application, Step calls PLC_PRG in the second.
+            var files = new Dictionary<string, string>
+            {
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nStep();\n",
+                [App1 + "Step.st"] = "PROGRAM Step\n// --- implementation ---\n;\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+                [App2 + "Step.st"] = "PROGRAM Step\n// --- implementation ---\nPLC_PRG();\n",
+            };
+            Assert.Empty(Recursions(files));
+            // Both calls in the second application, none in the first.
+            files[App1 + "PLC_PRG.st"] = files[App2 + "PLC_PRG.st"];
+            files[App1 + "Step.st"] = "PROGRAM Step\n// --- implementation ---\n;\n";
+            files[App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nStep();\n";
+            Assert.Contains("PLC_PRG -> Step -> PLC_PRG", Assert.Single(Recursions(files)));
+        }
+
+        [Fact]
+        public void A_function_that_calls_itself_in_one_application_is_a_recursion_whichever_copy_comes_first()
+        {
+            const string plain = "FUNCTION F_Walk : INT\nVAR_INPUT\n    n : INT;\nEND_VAR\n// --- implementation ---\nF_Walk := n;\n";
+            const string walking = "FUNCTION F_Walk : INT\nVAR_INPUT\n    n : INT;\nEND_VAR\n// --- implementation ---\nIF n > 0 THEN\n    F_Walk := F_Walk(n - 1);\nEND_IF\n";
+            var files = new Dictionary<string, string>
+            {
+                [App1 + "F_Walk.st"] = plain,
+                [App2 + "F_Walk.st"] = walking,
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\nVAR\n    x : INT;\nEND_VAR\n// --- implementation ---\nx := F_Walk(3);\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\nVAR\n    x : INT;\nEND_VAR\n// --- implementation ---\nx := F_Walk(3);\n",
+            };
+            Assert.Contains("F_Walk -> F_Walk", Assert.Single(Recursions(files)));
+            files[App1 + "F_Walk.st"] = walking;
+            files[App2 + "F_Walk.st"] = plain;
+            Assert.Contains("F_Walk -> F_Walk", Assert.Single(Recursions(files)));
+        }
+
+        [Fact]
+        public void A_move_of_a_program_two_applications_name_alike_is_offered_once()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n",
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\n",
+                [App2 + "Other.st"] = "PROGRAM Other\n// --- implementation ---\nGVL.nCount := 0;\n",
+            };
+            var moves = With(files, new[] { ("Main1", "PLC_PRG", "App1"), ("Main2", "PLC_PRG", "App2"), ("Other2", "Other", "App2") },
+                context => context.Tasks.Moves(hazard => false).Select(move => move.ToString()).ToList());
+            Assert.Equal(new[] { "Other=Main2", "PLC_PRG=Other2" }, moves.OrderBy(move => move, StringComparer.Ordinal));
+        }
+
+        [Fact]
+        public void A_block_one_program_of_a_task_calls_moves_whatever_a_same_named_program_of_another_application_calls()
+        {
+            const string log = "PROGRAM {0}\nVAR\n    fbLog : FB_Log;\nEND_VAR\n// --- implementation ---\nfbLog();\n";
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n",
+                ["FB_Log.st"] = "FUNCTION_BLOCK FB_Log\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\nEND_FUNCTION_BLOCK\n",
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+                [App1 + "Aux.st"] = string.Format(log, "Aux"),
+                [App1 + "Other.st"] = "PROGRAM Other\n// --- implementation ---\nGVL.nCount := 0;\n",
+                [App2 + "PLC_PRG.st"] = string.Format(log, "PLC_PRG"),
+            };
+            // Aux alone calls FB_Log in Fast1: the block moves, as it would without the second application.
+            var moves = With(files, new[] { ("Fast1", "PLC_PRG+Aux", "App1"), ("Slow1", "Other", "App1"), ("Main2", "PLC_PRG", "App2") },
+                context => context.Tasks.Moves(hazard => false).Select(move => move.ToString()).ToList());
+            Assert.Equal(new[] { "FB_Log=Slow1", "Other=Fast1" }, moves.OrderBy(move => move, StringComparer.Ordinal));
+        }
+
+        [Fact]
+        public void A_move_names_the_code_of_the_application_of_its_task_not_a_same_named_block_of_another()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n",
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nStep();\n",
+                [App1 + "Step.st"] = "FUNCTION Step : BOOL\n// --- implementation ---\nGVL.nCount := 1;\n",
+                [App1 + "Other.st"] = "PROGRAM Other\n// --- implementation ---\nGVL.nCount := 0;\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\nVAR\n    fb : Step;\nEND_VAR\n// --- implementation ---\nfb();\n",
+                [App2 + "Step.st"] = "FUNCTION_BLOCK Step\n// --- implementation ---\n;\nEND_FUNCTION_BLOCK\n",
+            };
+            var refusal = With(files, new[] { ("Main1", "PLC_PRG", "App1"), ("Other1", "Other", "App1"), ("Main2", "PLC_PRG", "App2") },
+                context => Assert.Throws<InvalidOperationException>(() => context.Tasks.With(new[] { TaskMove.Parse("Step=Other1") })).Message);
+            Assert.Equal("Step is a function: it runs in the task of the code that calls it; move a program or function block that calls it", refusal);
+        }
+
+        [Fact]
+        public void A_task_diagram_draws_a_task_with_what_its_own_application_program_reaches()
+        {
+            // The second application's PLC_PRG writes nothing the first's does.
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    nCount : INT;\nEND_VAR\n",
+                [App1 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\nGVL.nCount := GVL.nCount + 1;\n",
+                [App1 + "Aux.st"] = "PROGRAM Aux\n// --- implementation ---\nGVL.nCount := 0;\n",
+                [App2 + "PLC_PRG.st"] = "PROGRAM PLC_PRG\n// --- implementation ---\n;\n",
+                [App2 + "Other.st"] = "PROGRAM Other\n// --- implementation ---\nGVL.nCount := 2;\n",
+            };
+            var (entries, mermaid) = With(files, new[] { ("Main1", "PLC_PRG", "App1"), ("Aux1", "Aux", "App1"), ("Main2", "PLC_PRG", "App2"), ("Other2", "Other", "App2") },
+                context => (TaskDiagram.Entries(context.Tasks, hazard => false).Cast<Dictionary<string, object>>().Select(entry => entry["name"] + " " + entry["kind"]).ToList(),
+                    (string)TaskDiagram.Render(context.Tasks, null, null, hazard => false)["mermaid"]));
+            Assert.Equal(new[] { "Aux1 TASK", "Main1 TASK", "GVL GVL" }, entries);
+            Assert.DoesNotContain("Main2", mermaid);
+            Assert.DoesNotContain("Other2", mermaid);
+        }
+    }
+}

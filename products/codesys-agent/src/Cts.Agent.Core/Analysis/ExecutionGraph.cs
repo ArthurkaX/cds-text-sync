@@ -38,15 +38,15 @@ namespace Cts.Analysis
         static readonly HashSet<string> NonCalls = new HashSet<string> { "IF", "ELSIF", "FOR", "WHILE", "CASE", "REPEAT", "RETURN", "SEL", "MUX", "AND", "OR", "XOR", "NOT", "MOD", "TO", "BY", "DO", "THEN", "OF", "UNTIL" };
         static readonly Regex ExtendsName = new Regex(@"\bEXTENDS\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)", RegexOptions.IgnoreCase);
 
-        // Caller -> callees, caller -> names that resolved to nothing, both
-        // by lower-case qualified name; caller -> library symbols it calls
-        // (an instance's type, a qualified function) as written; and every
-        // call's unit offset, by the caller's id: programs of one name in two
-        // applications share a name, not a text.
-        internal readonly Dictionary<string, SortedSet<string>> Calls = new Dictionary<string, SortedSet<string>>();
+        // By the caller's id: the callees by lower-case qualified name, the
+        // names that resolved to nothing, the library symbols it calls (an
+        // instance's type, a qualified function) as written, and every call's
+        // unit offset. Programs of one name in two applications share a name,
+        // not a text, nor what it calls.
+        readonly Dictionary<string, SortedSet<string>> _calls = new Dictionary<string, SortedSet<string>>();
         internal readonly Dictionary<string, SortedSet<string>> Unresolved = new Dictionary<string, SortedSet<string>>();
         internal readonly Dictionary<string, SortedSet<string>> LibraryCalls = new Dictionary<string, SortedSet<string>>();
-        internal readonly Dictionary<string, List<Tuple<string, int, string>>> Sites = new Dictionary<string, List<Tuple<string, int, string>>>();
+        readonly Dictionary<string, List<Tuple<string, int, string>>> _sites = new Dictionary<string, List<Tuple<string, int, string>>>();
         readonly Snapshot _snapshot;
         readonly Dictionary<string, HashSet<string>> _names = new Dictionary<string, HashSet<string>>();
         readonly Dictionary<string, string> _globalTypes = new Dictionary<string, string>();
@@ -87,12 +87,10 @@ namespace Cts.Analysis
         static readonly Regex NamedArgument = new Regex(@"^(?<parameter>[A-Za-z_]\w*)\s*:=\s*(?<value>.*)$", RegexOptions.Singleline);
         static readonly Regex Name = new Regex(@"^[A-Za-z_]\w*");
 
-        // Where unit calls a project object: its key and the call's offset.
-        internal IEnumerable<Tuple<string, int>> CallSites(Unit unit)
-        {
-            if (!Calls.TryGetValue(Key(unit.QualifiedName), out var callees) || !Sites.TryGetValue(unit.Id, out var sites)) return Enumerable.Empty<Tuple<string, int>>();
-            return sites.Where(site => callees.Contains(site.Item1)).Select(site => Tuple.Create(site.Item1, site.Item2));
-        }
+        // Where unit calls a project object: its key, the call's offset and
+        // the call's text.
+        internal IEnumerable<Tuple<string, int, string>> CallSites(Unit unit) =>
+            _calls.TryGetValue(unit.Id, out var callees) ? _sites[unit.Id].Where(site => callees.Contains(site.Item1)) : Enumerable.Empty<Tuple<string, int, string>>();
 
         // The variables unit hands to a project callee's VAR_IN_OUT (not
         // CONSTANT), whole or a member or element of one: the callee may
@@ -103,7 +101,7 @@ namespace Cts.Analysis
         // a project callee's VAR_IN_OUT.
         internal IEnumerable<InOutArgument> InOut(Unit unit)
         {
-            if (!Sites.TryGetValue(unit.Id, out var sites)) yield break;
+            if (!_sites.TryGetValue(unit.Id, out var sites)) yield break;
             var text = unit.Body.Text;
             // A property's use has no arguments.
             foreach (var site in sites.Where(site => site.Item3.EndsWith("(", StringComparison.Ordinal)))
@@ -138,8 +136,7 @@ namespace Cts.Analysis
         // and a bare name call the code's own.
         internal IEnumerable<InstanceCall> InstanceCalls(Unit unit)
         {
-            if (!Calls.TryGetValue(Key(unit.QualifiedName), out var callees) || !Sites.TryGetValue(unit.Id, out var sites)) yield break;
-            foreach (var site in sites.Where(site => callees.Contains(site.Item1)))
+            foreach (var site in CallSites(unit))
             {
                 var member = _snapshot.ByName(site.Item1).FirstOrDefault(found => found.Kind == Kinds.Method || found.Kind == Kinds.Action || found.Kind == Kinds.PropertyGet || found.Kind == Kinds.PropertySet);
                 if (member == null || _snapshot.InstanceOwner(member)?.Kind != Kinds.FunctionBlock) continue;
@@ -152,11 +149,8 @@ namespace Cts.Analysis
         // What the unit's code calls by its name, THIS^ or SUPER^: of a
         // block's code, the methods, actions and accessors of the instance
         // that runs it.
-        internal IEnumerable<string> OwnCalls(Unit unit)
-        {
-            if (!Calls.TryGetValue(Key(unit.QualifiedName), out var callees) || !Sites.TryGetValue(unit.Id, out var sites)) return Enumerable.Empty<string>();
-            return sites.Where(site => callees.Contains(site.Item1) && !Through(site.Item3)).Select(site => site.Item1).Distinct(StringComparer.Ordinal);
-        }
+        internal IEnumerable<string> OwnCalls(Unit unit) =>
+            CallSites(unit).Where(site => !Through(site.Item3)).Select(site => site.Item1).Distinct(StringComparer.Ordinal);
 
         // Whether a call's text names an instance: fb.Stop, not Stop or THIS^.Stop.
         static bool Through(string call)
@@ -359,7 +353,7 @@ namespace Cts.Analysis
 
         void Add(Unit caller, string callee, int offset, string text)
         {
-            Named(Calls, caller).Add(callee);
+            Named(_calls, caller).Add(callee);
             Site(caller, callee, offset, text);
         }
 
@@ -373,14 +367,13 @@ namespace Cts.Analysis
 
         static SortedSet<string> Named(Dictionary<string, SortedSet<string>> names, Unit caller)
         {
-            var key = Key(caller.QualifiedName);
-            if (!names.TryGetValue(key, out var set)) names[key] = set = new SortedSet<string>(StringComparer.Ordinal);
+            if (!names.TryGetValue(caller.Id, out var set)) names[caller.Id] = set = new SortedSet<string>(StringComparer.Ordinal);
             return set;
         }
 
         void Site(Unit caller, string name, int offset, string text)
         {
-            if (!Sites.TryGetValue(caller.Id, out var list)) Sites[caller.Id] = list = new List<Tuple<string, int, string>>();
+            if (!_sites.TryGetValue(caller.Id, out var list)) _sites[caller.Id] = list = new List<Tuple<string, int, string>>();
             list.Add(Tuple.Create(name, offset, text));
         }
     }

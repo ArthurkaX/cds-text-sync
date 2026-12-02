@@ -16,22 +16,32 @@ namespace Cts.Analysis.Rules
 
         internal override IEnumerable<Finding> Check(RuleContext context)
         {
+            // Each unit by its name, then its id: units of one name in two
+            // applications are two, in the order of their names.
             var units = context.Units.Where(unit => Analysis.Kinds.IsCallable(unit.Kind))
-                .GroupBy(unit => Key(unit.QualifiedName), StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+                .ToDictionary(unit => Key(unit.QualifiedName) + "\n" + unit.Id, unit => unit, StringComparer.Ordinal);
             if (units.Count == 0) yield break;
-            var edges = units.Keys.ToDictionary(caller => caller,
-                caller => new HashSet<string>(context.Graph.Calls.TryGetValue(caller, out var callees) ? callees.Where(units.ContainsKey) : Enumerable.Empty<string>(), StringComparer.Ordinal), StringComparer.Ordinal);
+            var nodes = units.ToDictionary(pair => pair.Value, pair => pair.Key);
+            // A call reaches the callee of its name nearest the caller, in the
+            // caller's application.
+            string Callee(Unit caller, string key)
+            {
+                var callee = Snapshot.Nearest(context.Snapshot.ByName(key).Where(nodes.ContainsKey), caller);
+                return callee == null ? null : nodes[callee];
+            }
+            var edges = units.ToDictionary(pair => pair.Key,
+                pair => new HashSet<string>(context.Graph.CallSites(pair.Value).Select(site => Callee(pair.Value, site.Item1)).Where(callee => callee != null), StringComparer.Ordinal), StringComparer.Ordinal);
             foreach (var component in StronglyConnected(units.Keys, edges))
             {
                 if (component.Count == 1 && !edges[component.First()].Contains(component.First())) continue;
                 var candidates = new List<Tuple<string, int, string, string>>();
                 foreach (var caller in component.OrderBy(name => name, StringComparer.Ordinal))
                 {
-                    if (!context.Graph.Sites.TryGetValue(units[caller].Id, out var sites)) continue;
-                    foreach (var site in sites.Where(site => component.Contains(site.Item1)))
+                    foreach (var site in context.Graph.CallSites(units[caller]))
                     {
-                        var returnPath = Path(site.Item1, caller, edges, component);
+                        var callee = Callee(units[caller], site.Item1);
+                        if (callee == null || !component.Contains(callee)) continue;
+                        var returnPath = Path(callee, caller, edges, component);
                         if (returnPath == null) continue;
                         var cycle = new[] { caller }.Concat(returnPath).Select(name => units[name].QualifiedName);
                         candidates.Add(Tuple.Create(caller, site.Item2, site.Item3, string.Join(" -> ", cycle)));

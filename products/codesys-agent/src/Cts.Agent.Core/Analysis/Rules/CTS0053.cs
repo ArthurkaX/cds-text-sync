@@ -24,7 +24,7 @@ namespace Cts.Analysis.Rules
         {
             foreach (var unit in context.Units.Where(unit => Analysis.Kinds.IsCallable(unit.Kind)))
             {
-                if (!context.Graph.Unresolved.TryGetValue(ExecutionGraph.Key(unit.QualifiedName), out var unresolved) || unit.Body.IsEmpty) continue;
+                if (!context.Graph.Unresolved.TryGetValue(unit.Id, out var unresolved) || unit.Body.IsEmpty) continue;
                 var names = new HashSet<string>(unresolved, StringComparer.OrdinalIgnoreCase);
                 var libraryInstances = new HashSet<string>(unit.Members().Where(m => m.Name.Length > 0 && Library.IsFunctionBlock(m.Type)).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
                 foreach (Match match in QualifiedCall.Matches(unit.Body.Text))
