@@ -477,7 +477,8 @@ namespace Cts.Agent.Tests
         // the IDE has inside one below a POU whose file the disk deleted as
         // deleted with it, the folders below a POU the IDE deleted as made
         // again.  It lists none of them as only the IDE changed, which cts sync
-        // would settle, and tells no one to run the cts import --force it is.
+        // would settle, tells no one to run the cts import --force it is, and
+        // says a deletion its row names once.
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
@@ -509,17 +510,75 @@ namespace Cts.Agent.Tests
             if (ideDeleted)
             {
                 Assert.Contains("Old PLC_Stabur/Plc Logic/Application/FB_Valve.Service.Old.xml", Listed(dry, "created_objects"));
-                Assert.Contains("would recreate Service PLC_Stabur/Plc Logic/Application/FB_Valve.Service.xml", lines);
+                Assert.Contains("would create Service PLC_Stabur/Plc Logic/Application/FB_Valve.Service.xml", lines);
             }
             else
             {
                 Assert.Equal(new[] { "FB_Valve.Service", "FB_Valve.Service.Old" }, Listed(dry, "deleted_objects"));
                 Assert.Contains("would delete FB_Valve.Service.Old in the IDE", lines);
+                Assert.Contains("deleted FB_Valve.Service PLC_Stabur/Plc Logic/Application/FB_Valve.Service.xml", lines);
+                Assert.DoesNotContain("would delete FB_Valve.Service in the IDE", lines);
             }
             Assert.Empty((System.Collections.IEnumerable)((IDictionary<string, object>)dry["objects"])["ide_changed"]);
             Assert.False(((IDictionary<string, object>)dry["summary"]).ContainsKey("ide_changed"), Json.Pretty(dry));
             Assert.DoesNotContain(lines, line => line.StartsWith("ide_changed ", StringComparison.Ordinal) || line.Contains("cts sync", StringComparison.Ordinal)
                 || line.Contains("cts import --force", StringComparison.Ordinal));
+            AssertInStep(ide);
+        }
+
+        // A dry run names what the import makes, deletes and overwrites under
+        // the keys the import's answer then names them by, the same objects by
+        // the same names and files, with --force and without: objects new on
+        // disk (a method, a function in a new folder), the folders below a POU
+        // the import makes, by their file or by a Folder pragma alone, and,
+        // with --force, a member the IDE deleted.  Its text says each once: an
+        // object a row names as added or deleted gets no second line.
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public void ADryRunNamesWhatTheImportMakesDeletesAndOverwritesAsItsAnswerDoesOnce(bool force, bool pragmaOnly)
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            ide.Delete(ide.GuidOf("M_Toggle"));
+            ide.Delete(ide.GuidOf("F_Scale"));
+            branch.Move(branch.GuidOf("M_Toggle"), branch.AddFolder("Service", ServiceGuid, branch.GuidOf("FB_Valve")));
+            var app = branch.GuidOf("Application");
+            branch.Move(branch.GuidOf("F_Scale"), branch.AddFolder("Math", "f0000000-0000-0000-0000-000000000003", app));
+            ExportFrom(ide);
+            CheckOut(branch);
+            if (pragmaOnly) File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            File.Delete(Path.Combine(ValveDirectory, "E_BenchMode.st"));
+            if (force)
+            {
+                ide.Delete(ide.GuidOf("A_Reset"));
+                ide.Reply("objects.settext", new Dictionary<string, object> { { "guid", ide.GuidOf("FB_Motor") }, { "implementation", "; (* edited in the IDE *)" } });
+                ide.Calls.Clear();
+            }
+            var flags = force ? new[] { "--force" } : new string[0];
+            var dry = RunOn(ide, "import", flags.Append("--dry-run").ToArray());
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+            var result = RunOn(ide, "import", flags);
+            Assert.False(result.ContainsKey("partial"), Json.Pretty(result));
+            foreach (var key in force ? new[] { "created_objects", "deleted_objects", "overwritten_ide_changes" } : new[] { "created_objects" })
+                Assert.Equal(Listed(result, key), Listed(dry, key));
+            const string application = "PLC_Stabur/Plc Logic/Application";
+            Assert.Equal(new[] { "F_Scale " + application + "/Math/F_Scale.st", "M_Toggle " + application + "/FB_Valve.st", "Math " + application + "/Math",
+                "Service " + application + "/FB_Valve.Service.xml" }.Concat(force ? new[] { "A_Reset " + application + "/FB_Valve.st" } : new string[0]).OrderBy(name => name, StringComparer.Ordinal),
+                Listed(dry, "created_objects"));
+            var lines = ImportCommand.Build(dry).Details;
+            Assert.Contains("deleted E_BenchMode " + application + "/E_BenchMode.st", lines);
+            Assert.Contains("added M_Toggle " + application + "/FB_Valve.st", lines);
+            Assert.Equal(1, lines.Count(line => line.Contains(" E_BenchMode", StringComparison.Ordinal)));
+            Assert.Equal(1, lines.Count(line => line.Contains(" M_Toggle ", StringComparison.Ordinal)));
+            Assert.Equal(1, lines.Count(line => line.Contains(" F_Scale ", StringComparison.Ordinal)));
+            Assert.Equal(1, lines.Count(line => line.Contains(" Math ", StringComparison.Ordinal)));
+            Assert.Equal(1, lines.Count(line => line.Contains(" Service ", StringComparison.Ordinal) || line.Contains(" FB_Valve.Service ", StringComparison.Ordinal)));
+            if (pragmaOnly) Assert.Contains("would create Service " + application + "/FB_Valve.Service.xml", lines);
+            if (force) Assert.Contains("would create A_Reset " + application + "/FB_Valve.st", lines);
             AssertInStep(ide);
         }
 

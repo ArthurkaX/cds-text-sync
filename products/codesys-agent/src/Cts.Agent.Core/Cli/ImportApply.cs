@@ -231,7 +231,7 @@ namespace Cts.Cli
                         _call.Call("objects.setfield", new Dictionary<string, object> { { "guid", pair.Guid }, { "prop", setting.Prop }, { "path", setting.Name }, { "value", value } });
                         _settings.Add(setting.Name);
                     }
-                    if (pair.Item.Path.Length > 1 && pair.Item.Folder != (ide?.Folder ?? ""))
+                    if (MovesFolder(pair.Item, ide))
                     {
                         MoveToFolder(pair.Guid, pair.Item);
                         _settings.Add("Folder");
@@ -251,15 +251,13 @@ namespace Cts.Cli
                 _readBack = _work.Writes.Count == 0 ? new List<IDictionary<string, object>>() : ReadBack(_call, _work.Writes);
             }
 
-            // The IDE's text of the object *write* goes to; a renamed object's is at its old key.
-            StViewObject IdeObject(TextWrite write) =>
-                At(_work.IdeObjects, _work.IdePathByGuid.TryGetValue(GuidKey(write.Guid), out var idePath) ? idePath : write.Item.Key);
+            StViewObject IdeObject(TextWrite write) => IdeObjectOf(_work, write.Guid, write.Item);
 
             // Puts the member *guid* into the folder below its POU its pragma
             // names; out of any folder for none.
             void MoveToFolder(string guid, StViewObject item)
             {
-                var owner = string.Join("/", item.Path.Take(item.Path.Length - 1));
+                var owner = OwnerKey(item);
                 var target = MemberFolder(owner, item.Folder) ?? throw new InvalidOperationException("validated owner is missing: " + owner);
                 _call.Call("objects.move", new Dictionary<string, object> { { "guid", guid }, { "parent_guid", target } });
             }
@@ -272,28 +270,19 @@ namespace Cts.Cli
             {
                 var target = _work.Created.TryGetValue(owner, out var made) ? made : _work.IdeByPath.TryGetValue(owner, out var held) ? held : null;
                 if (target == null || folder.Length == 0) return target;
-                var below = Lineage(_call.Call("project.tree", new Dictionary<string, object>()), target)?.Last();
-                var ownerFile = At(_work.Parsed.Objects, owner)?.File;
-                var stem = ownerFile == null ? owner : Path.ChangeExtension(ownerFile, null).Replace('\\', '/');
-                var names = folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-                for (var depth = 1; depth <= names.Length; depth++)
+                foreach (var level in MemberFolderLevels(_work.Parsed, owner, folder, Lineage(_call.Call("project.tree", new Dictionary<string, object>()), target)?.Last()))
                 {
-                    var name = names[depth - 1];
-                    var found = Items(below != null && below.TryGetValue("children", out var raw) ? raw : null).FirstOrDefault(child =>
-                        string.Equals(Convert.ToString(child["name"]), name, StringComparison.OrdinalIgnoreCase)
-                        && string.Equals(Convert.ToString(child["type"]), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase));
-                    if (found != null) target = Convert.ToString(found["guid"]);
-                    else
+                    if (level.Node != null)
                     {
-                        var file = ProjectModel.BesideOwner(stem, names.Take(depth));
-                        var parameters = new Dictionary<string, object> { { "kind", "folder" }, { "name", name }, { "parent_guid", target } };
-                        var own = FolderGuid(file);
-                        if (own != null) parameters["guid"] = own;
-                        target = Convert.ToString(_call.Call("objects.create", parameters)["guid"]);
-                        _memberFolders.Add(new IdeFile { Guid = target, Path = file });
-                        _madeMemberFolders.Add((name, file));
+                        target = Convert.ToString(level.Node["guid"]);
+                        continue;
                     }
-                    below = found;
+                    var parameters = new Dictionary<string, object> { { "kind", "folder" }, { "name", level.Name }, { "parent_guid", target } };
+                    var own = FolderGuid(level.File);
+                    if (own != null) parameters["guid"] = own;
+                    target = Convert.ToString(_call.Call("objects.create", parameters)["guid"]);
+                    _memberFolders.Add(new IdeFile { Guid = target, Path = level.File });
+                    _madeMemberFolders.Add((level.Name, level.File));
                 }
                 return target;
             }

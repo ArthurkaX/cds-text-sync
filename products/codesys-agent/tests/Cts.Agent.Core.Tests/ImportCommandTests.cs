@@ -4219,7 +4219,8 @@ namespace Cts.Agent.Tests
                 throw new InvalidOperationException("unexpected agent call " + method);
             }
             var plan = ImportCommand.Build(ImportCommand.Execute(ImportCall(new[] { "--dry-run" }, Fake, deny: new[] { "delete_pou" })));
-            Assert.Equal(new[] { "renamed " + item.File + " -> " + moved.File + ": the object keeps its GUID" }, plan.Details);
+            Assert.Equal(new[] { "renamed " + item.File + " -> " + moved.File + ": the object keeps its GUID",
+                "would create Moved " + moved.File.Substring(0, moved.File.LastIndexOf('/')) }, plan.Details);
             Assert.Contains(new KeyValuePair<string, object>("added", 0), plan.Pairs);
             Assert.Contains(new KeyValuePair<string, object>("renamed", 1), plan.Pairs);
             Assert.DoesNotContain("objects.move", calls);
@@ -4571,7 +4572,7 @@ namespace Cts.Agent.Tests
             Assert.Empty((System.Collections.IEnumerable)((IDictionary<string, object>)dry["objects"])["ide_changed"]);
             Assert.False(((IDictionary<string, object>)dry["summary"]).ContainsKey("ide_changed"), Json.Pretty(dry));
             var lines = ImportCommand.Build(dry).Details;
-            Assert.Contains("would recreate P_Open " + file, lines);
+            Assert.Contains("would create P_Open " + file, lines);
             Assert.Contains("would overwrite the IDE's change of PLC_Stabur/Plc Logic/Application/FB_Valve/P_Open", lines);
             Assert.DoesNotContain(lines, line => line.StartsWith("ide_changed ", StringComparison.Ordinal) || line.Contains("cts sync", StringComparison.Ordinal)
                 || line.Contains("cts import --force", StringComparison.Ordinal));

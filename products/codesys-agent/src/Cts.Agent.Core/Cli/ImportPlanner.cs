@@ -64,6 +64,7 @@ namespace Cts.Cli
                 if (_work.Merged.Count > 0) _work.Data["merges"] = _work.Merged;
                 if (_work.Conflicts.Count > 0) { _work.Data["conflicts"] = _work.Conflicts; _work.Data["conflict_next"] = ConflictNext(_call); }
                 if (_work.IdeOlderLeft.Count > 0) _work.Data["ide_older"] = _work.IdeOlderLeft.Select(record => record.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                _work.Data["created_objects"] = Creates();
                 if (Force) Forced();
                 else
                 {
@@ -87,23 +88,53 @@ namespace Cts.Cli
 
             // --force leaves nothing as only the IDE changed it, so the dry run
             // names, in place of compare's rows of those, what the import
-            // overwrites, deletes and makes again, under the keys its answer
-            // names them by.  What it makes again is what the IDE deleted: a
-            // text object (a property with the accessors its text gives it), a
-            // folder, an object kept as XML, a folder below a POU.
+            // overwrites and deletes, under the keys its answer names them by.
             void Forced()
             {
                 ((IDictionary<string, object>)_work.Data["objects"])["ide_changed"] = new List<IDictionary<string, object>>();
                 ((IDictionary<string, object>)_work.Data["summary"]).Remove("ide_changed");
                 if (_work.ForceRecords.Count > 0) _work.Data["overwritten_ide_changes"] = Overwritten(_work.ForceRecords);
                 _work.Data["deleted_objects"] = DeletedObjects(_work, new string[0]);
-                bool IdeDeleted(string path) => _work.Changed.Any(record => record.IdeDeleted && string.Equals(record.Path, path, StringComparison.OrdinalIgnoreCase));
-                _work.Data["created_objects"] = _work.ForcedCreateItems
-                    .SelectMany(item => new[] { item.Path.Last() }.Concat(PropertyAccessors(_work.Parsed, item).Keys).Select(name => Made(name, item.File)))
-                    .Concat(_work.FolderRecords.Where(record => record.Category == "added" && record.IdeDeleted).Select(record => FolderKey(record.Path))
-                        .Select(key => Made(Path.GetFileName(key), key)))
-                    .Concat(_work.NativeImports.Where(record => record.IdeDeleted).Select(record => Made(NativeMetaValue(File.ReadAllText(ViewFile(record.Path)), "Name"), record.Path)))
-                    .Concat(_work.MemberFolders.Where(folder => IdeDeleted(folder.Path)).Select(folder => Made(folder.Folder.Split('/').Last(), folder.Path))).ToList();
+            }
+
+            // What the import makes, by the names and files its answer gives
+            // under created_objects, in its order: the text objects new on disk
+            // and, with --force, those the IDE deleted, then the accessors a
+            // property among them gets from its text, the folders, the folders
+            // below a POU the IDE lacks, and the objects kept as XML, the
+            // containers first.
+            List<object> Creates()
+            {
+                var made = _work.ForcedCreateItems.OrderBy(item => item.Path.Length).Concat(_work.AddedItems.Select(pair => pair.Item)).ToList();
+                return _work.AddedItems.Select(pair => Made(pair.Record.Name, pair.Record.Path))
+                    .Concat(_work.ForcedCreateItems.Select(item => Made(item.Path.Last(), item.File)))
+                    .Concat(made.Where(item => CreateKind(item.Kind) == "property").SelectMany(item => PropertyAccessors(_work.Parsed, item).Keys.Select(name => Made(name, item.File))))
+                    .Concat(_work.FolderRecords.Where(record => record.Category == "added").Select(record => FolderKey(record.Path))
+                        .OrderBy(key => key.Count(ch => ch == '/')).Select(key => Made(Path.GetFileName(key), key)))
+                    .Concat(MemberFoldersMade().Select(folder => Made(folder.Name, folder.File)))
+                    .Concat(_work.NativeImports.OrderBy(record => !IsFolderRecord(record)).ThenBy(record => record.Path.Count(ch => ch == '/'))
+                        .Select(record => Made(NativeMetaValue(File.ReadAllText(ViewFile(record.Path)), "Name"), record.Path))).ToList();
+            }
+
+            // The folders below a POU the import makes, each level the IDE
+            // lacks once: of the folders whose files the disk holds, then of
+            // those the Folder pragma of a member it writes, renames or makes
+            // puts the member into.  A POU it makes has none yet.
+            IEnumerable<(string Name, string File)> MemberFoldersMade()
+            {
+                var written = _work.Writes.Select(write => (write.Item, Ide: IdeObjectOf(_work, write.Guid, write.Item)))
+                    .Concat(_work.Renames.Select(rename => (rename.Item, Ide: IdeObjectOf(_work, rename.Guid, rename.Item))))
+                    .Concat(_work.ForcedCreateItems.Concat(_work.AddedItems.Select(pair => pair.Item)).Select(item => (Item: item, Ide: IdeObjectOf(_work, null, item))));
+                var wanted = _work.MemberFolders.Select(folder => (folder.Owner, folder.Folder))
+                    .Concat(written.Where(pair => MovesFolder(pair.Item, pair.Ide)).Select(pair => (Owner: OwnerKey(pair.Item), pair.Item.Folder)));
+                var made = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (owner, folder) in wanted)
+                {
+                    var guid = _work.IdeByPath.TryGetValue(owner, out var held) ? held
+                        : _work.Renames.FirstOrDefault(rename => string.Equals(rename.Item.Key, owner, StringComparison.OrdinalIgnoreCase))?.Guid;
+                    foreach (var level in MemberFolderLevels(_work.Parsed, owner, folder, guid == null ? null : Lineage(_work.IdeTree, guid)?.Last()))
+                        if (level.Node == null && made.Add(level.File)) yield return (level.Name, level.File);
+                }
             }
 
             // Refusals that need nothing but the plan: another project's base, no base for a merge, no merge tool.

@@ -36,15 +36,22 @@ namespace Cts.Cli
                     + "the import leaves it as it is on both sides: cts import --take " + Name(name) + "=disk or --force gives the IDE the folder's text");
                 if (conflicts.Count > 0) answer.Detail(data["conflict_next"]);
                 var objects = data["objects"] as IDictionary<string, object>;
+                List<IDictionary<string, object>> Rows(string category) => objects != null && objects.TryGetValue(category, out var raw)
+                    ? Items(raw).Where(row => !renamedFiles.Contains(Convert.ToString(row["path"]))).ToList() : new List<IDictionary<string, object>>();
                 foreach (var category in new[] { "modified", "added", "deleted", "not_importable", "ide_changed" })
-                    if (objects != null && objects.TryGetValue(category, out var raw) && Items(raw) is var rows && rows.Any())
-                        foreach (var item in rows.Where(row => !renamedFiles.Contains(Convert.ToString(row["path"]))))
-                            answer.Detail(category == "ide_changed" ? ComparePlanner.IdeChangedLine(item) : category + " " + item["name"] + " " + item["path"] + ComparePlanner.ChangedInIdeToo(category, item));
+                    foreach (var item in Rows(category))
+                        answer.Detail(category == "ide_changed" ? ComparePlanner.IdeChangedLine(item) : category + " " + item["name"] + " " + item["path"] + ComparePlanner.ChangedInIdeToo(category, item));
                 foreach (var rename in renames) answer.Detail("renamed " + rename["from"] + " -> " + rename["to"] + ": the object keeps its GUID");
                 foreach (var name in Values(data, "would_delete")) answer.Detail("would delete " + name + " in the IDE");
-                // Under --force: what it does to the IDE's changes, which it lists in place of them.
-                foreach (var name in Values(data, "deleted_objects")) answer.Detail("would delete " + name + " in the IDE");
-                foreach (var made in Items(data.TryGetValue("created_objects", out var rawMade) ? rawMade : null)) answer.Detail("would recreate " + made["name"] + " " + made["path"]);
+                // What the import makes and, under --force, deletes, which no row
+                // above names already: each row names one object of the list.
+                var deletedRows = Rows("deleted");
+                foreach (var name in Values(data, "deleted_objects"))
+                    if (!Consumed(deletedRows, row => string.Equals(Convert.ToString(row["name"]), Convert.ToString(name), StringComparison.Ordinal)))
+                        answer.Detail("would delete " + name + " in the IDE");
+                var addedRows = Rows("added");
+                foreach (var made in Items(data.TryGetValue("created_objects", out var rawMade) ? rawMade : null))
+                    if (!Consumed(addedRows, row => Names(row, made))) answer.Detail("would create " + made["name"] + " " + made["path"]);
                 foreach (var path in Values(data, "overwritten_ide_changes")) answer.Detail("would overwrite the IDE's change of " + path);
                 foreach (var move in Items(data.TryGetValue("moved_settings", out var rawMoves) ? rawMoves : null))
                     answer.Detail("would move " + move["from"] + " -> " + move["to"] + ": the settings follow their object to the folder its Folder pragma names");
@@ -96,6 +103,25 @@ namespace Cts.Cli
             else if (data.TryGetValue("save_error", out var saveError)) output.Detail("not saved: " + saveError + "; cts save saves it");
             if (Equals(data.ContainsKey("partial") ? data["partial"] : null, true)) output.Partial().WithExitCode(2);
             return output;
+        }
+
+        // Takes the first of *rows* that *names* the object out of them; false for none.
+        static bool Consumed(List<IDictionary<string, object>> rows, Func<IDictionary<string, object>, bool> names)
+        {
+            var row = rows.FirstOrDefault(names);
+            return row != null && rows.Remove(row);
+        }
+
+        // Whether the compare row *row* names the object the import makes as
+        // *made*: its file, the folder's file for a folder (Name/.cds-object.xml,
+        // Name.xml), and for a text file, which holds several objects, its name.
+        static bool Names(IDictionary<string, object> row, IDictionary<string, object> made)
+        {
+            var path = Convert.ToString(row["path"]);
+            var file = Convert.ToString(made["path"]);
+            if (path.EndsWith(".st", StringComparison.OrdinalIgnoreCase))
+                return string.Equals(path, file, StringComparison.OrdinalIgnoreCase) && string.Equals(Convert.ToString(row["name"]), Convert.ToString(made["name"]), StringComparison.Ordinal);
+            return new[] { file, file + "/.cds-object.xml", file + ".xml" }.Any(candidate => string.Equals(path, candidate, StringComparison.OrdinalIgnoreCase));
         }
 
         // Why the IDE did not take *miss*: the agent's error, else the parts it read back otherwise.
@@ -458,6 +484,38 @@ namespace Cts.Cli
         // The object at key; none for a null key.
         static StViewObject At(IEnumerable<StViewObject> objects, string key) =>
             key == null ? null : objects?.FirstOrDefault(item => string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase));
+
+        // The IDE's object a write of *item* to the object *guid* goes to: a
+        // renamed object's is at its old key, one this import makes (no guid
+        // the IDE has) at *item*'s.
+        static StViewObject IdeObjectOf(ImportWork work, string guid, StViewObject item) =>
+            At(work.IdeObjects, guid != null && work.IdePathByGuid.TryGetValue(GuidKey(guid), out var idePath) ? idePath : item.Key);
+
+        // Whether writing the member *item* over the IDE's *ide* puts it into another folder below its POU.
+        static bool MovesFolder(StViewObject item, StViewObject ide) => item.Path.Length > 1 && item.Folder != (ide?.Folder ?? "");
+
+        // The POU (or other owner) the member *item* is below.
+        static string OwnerKey(StViewObject item) => string.Join("/", item.Path.Take(item.Path.Length - 1));
+
+        // Each level of the folder *folder* ("Outer/Inner") below the POU
+        // *owner*, the outer first: its name, the file export writes for it
+        // beside the POU's, and its node below the POU's *ownerNode* in the
+        // IDE's tree, null from the first level the IDE lacks on.
+        static IEnumerable<(string Name, string File, IDictionary<string, object> Node)> MemberFolderLevels(StViewResult parsed, string owner, string folder,
+            IDictionary<string, object> ownerNode)
+        {
+            var ownerFile = At(parsed.Objects, owner)?.File;
+            var stem = ownerFile == null ? owner : Path.ChangeExtension(ownerFile, null).Replace('\\', '/');
+            var names = folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            var below = ownerNode;
+            for (var depth = 1; depth <= names.Length; depth++)
+            {
+                var name = names[depth - 1];
+                below = Items(below != null && below.TryGetValue("children", out var raw) ? raw : null).FirstOrDefault(child =>
+                    string.Equals(Convert.ToString(child["name"]), name, StringComparison.OrdinalIgnoreCase) && IsFolderNode(child));
+                yield return (name, ProjectModel.BesideOwner(stem, names.Take(depth)), below);
+            }
+        }
 
         static StViewObject FindViewObject(StViewResult parsed, CompareRecord record) =>
             At(parsed.Objects, record.ObjectPath) ?? parsed.Objects.FirstOrDefault(candidate =>
