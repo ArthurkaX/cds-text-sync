@@ -223,7 +223,8 @@ namespace Cts.Cli
                 _settings = new List<string>();
                 foreach (var pair in _work.Writes)
                 {
-                    var ide = At(_work.IdeObjects, pair.Item.Key);
+                    // A renamed object's IDE object is at its old key.
+                    var ide = At(_work.IdeObjects, _work.IdePathByGuid.TryGetValue(GuidKey(pair.Guid), out var idePath) ? idePath : pair.Item.Key);
                     foreach (var setting in StPragma.Settings)
                     {
                         var value = StPragma.Value(pair.Item.Settings, setting);

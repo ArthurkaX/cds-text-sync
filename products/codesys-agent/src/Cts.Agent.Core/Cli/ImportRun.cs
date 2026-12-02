@@ -29,8 +29,6 @@ namespace Cts.Cli
                 var apply = new ImportApply(_call, work);
                 stop = apply.Preserve();
                 if (stop != null) return stop;
-                planner.MatchRenames();
-                planner.PlanFolderDeletes();
                 stop = apply.RefuseIdeEdited();
                 if (stop != null) return stop;
                 try

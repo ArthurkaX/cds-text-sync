@@ -127,6 +127,7 @@ namespace Cts.Cli
                 _work.NativeDeletes = new List<CompareRecord>();
                 _work.NativeGone = new List<CompareRecord>();
                 _work.GoneMemberFolders = new List<MemberFolder>();
+                _goneFolders = new List<CompareRecord>();
                 _work.NativeImports = new List<CompareRecord>();
                 _work.NativeReplaces = new List<CompareRecord>();
                 _work.SettingsWrites = new List<SettingsWrite>();
@@ -143,9 +144,14 @@ namespace Cts.Cli
                     if (!File.Exists(fullPath) && (record.Category == "ide_changed" || record.Category == "modified"))
                     {
                         var missingKey = NativeKey(path);
-                        if (!InIde(record, fullPath, ref missingKey, out var missingGuid)) { _work.NativeGone.Add(record); continue; }
-                        if (!record.HasGuid) { record.Guid = missingGuid; record.HasGuid = true; }
-                        if (_call.Options.Params.ContainsKey("force")) { _work.NativeDeletes.Add(record); continue; }
+                        // The IDE's tree holds a folder below a POU by guid only: --force deletes it as one the disk deleted.
+                        var memberFolder = MemberFolderNodes(record) != null;
+                        if (!memberFolder)
+                        {
+                            if (!InIde(record, fullPath, ref missingKey, out var missingGuid)) { _work.NativeGone.Add(record); continue; }
+                            if (!record.HasGuid) { record.Guid = missingGuid; record.HasGuid = true; }
+                        }
+                        if (_call.Options.Params.ContainsKey("force")) { (memberFolder ? _goneFolders : _work.NativeDeletes).Add(record); continue; }
                         // ide_changed without a file is an object the IDE added: import leaves it, sync writes it to disk.
                         // A modified one was deleted on disk and changed in the IDE: sync reports it with the conflicts below.
                         if (record.Category == "ide_changed" || _work.Syncing) continue;
@@ -163,8 +169,7 @@ namespace Cts.Cli
                     {
                         if (!found)
                         {
-                            var refusal = PlanGone(record);
-                            if (refusal != null) return refusal;
+                            _goneFolders.Add(record);
                             continue;
                         }
                         if (path.EndsWith(".cds-object.xml", StringComparison.OrdinalIgnoreCase))
@@ -253,12 +258,26 @@ namespace Cts.Cli
                 var own = File.Exists(fullPath) ? NativeMetaValue(File.ReadAllText(fullPath), "Guid") : record.HasGuid ? record.Guid : null;
                 if (!string.IsNullOrWhiteSpace(own) && _work.IdePathByGuid.TryGetValue(GuidKey(own), out var idePath)
                     && (string.Equals(key, idePath, StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(key, idePath + "__" + GuidKey(own).Substring(0, 8), StringComparison.OrdinalIgnoreCase)))
+                        || string.Equals(key, idePath + "__" + GuidKey(own).Substring(0, 8), StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(record.Path, MemberFileInFolder(own), StringComparison.OrdinalIgnoreCase)))
                 {
                     key = idePath; guid = own.Trim();
                     return true;
                 }
                 return _work.IdeByPath.TryGetValue(key, out guid);
+            }
+
+            // The file of the IDE's member *guid* kept as XML in a folder below
+            // its POU (FB_Valve.Service.M_Cfc.xml), whose IDE path has no
+            // folder; null for any other object.
+            string MemberFileInFolder(string guid)
+            {
+                var lineage = Lineage(_work.IdeTree, guid);
+                var at = lineage?.FindLastIndex(node => ProjectModel.HoldsMembers(node.TryGetValue("type", out var type) ? Convert.ToString(type) : null)) ?? -1;
+                if (at < 0 || at >= lineage.Count - 2 || !_work.IdePathByGuid.TryGetValue(GuidKey(Convert.ToString(lineage[at]["guid"])), out var ownerKey)) return null;
+                var ownerFile = At(_work.IdeObjects, ownerKey)?.File;
+                return ownerFile == null ? null
+                    : ProjectModel.BesideOwner(Path.ChangeExtension(ownerFile, null).Replace('\\', '/'), lineage.Skip(at + 1).Select(node => Convert.ToString(node["name"])));
             }
 
             // The IDE path of the object a native file holds: a member of a POU

@@ -20,6 +20,8 @@ namespace Cts.Cli
             string _every;
             bool _tool;
             HashSet<string> _addedKeys;
+            // The files of folders below a POU the import may delete, planned after the text.
+            List<CompareRecord> _goneFolders;
             //: The objects both changed that a --take settles whole, not merged: the IDE holds an earlier sync's text.
             HashSet<CompareRecord> _unmerged;
             List<string> _folderCreateKeys;
@@ -48,6 +50,11 @@ namespace Cts.Cli
                 Collect();
                 stop = PlanTextLists() ?? PlanNatives() ?? PlanAdded() ?? PlanIdeNew() ?? PlanModified() ?? PlanIdeEdits() ?? PlanForced()
                     ?? ReadNativeMeta();
+                if (stop != null) return stop;
+                // A folder below a POU goes by what the import does to the members in it.
+                MatchRenames();
+                PlanFolderDeletes();
+                stop = PlanGoneFolders();
                 if (stop == null) PlanSettingsMoves();
                 return stop;
             }
@@ -57,8 +64,6 @@ namespace Cts.Cli
                 if (_work.Merged.Count > 0) _work.Data["merges"] = _work.Merged;
                 if (_work.Conflicts.Count > 0) { _work.Data["conflicts"] = _work.Conflicts; _work.Data["conflict_next"] = ConflictNext(_call); }
                 if (_work.IdeOlderLeft.Count > 0) _work.Data["ide_older"] = _work.IdeOlderLeft.Select(record => record.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                MatchRenames();
-                PlanFolderDeletes();
                 // What --force or an emptied folder deletes in the IDE, which no row of the plan names as deleted.
                 var shown = new HashSet<string>(_work.FolderRecords.Where(record => record.Category == "deleted").Select(record => FolderKey(record.Path)), StringComparer.OrdinalIgnoreCase);
                 var deletes = _work.ForcedDeletedNames.Concat(_work.FolderDeletes.Where(key => !shown.Contains(key)).Select(key => key + "/")).ToList();
@@ -258,8 +263,11 @@ namespace Cts.Cli
 
             string ViewFile(string path) => Path.Combine(_work.View, path.Replace('/', Path.DirectorySeparatorChar));
 
-            bool FolderFileAt(string path) => string.Equals((NativeMetaValue(File.ReadAllText(ViewFile(path)), "TypeGuid") ?? "").Trim().Trim('{', '}'),
-                ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase);
+            // A file that does not parse is no folder's: PlanNatives refuses it, naming why.
+            bool FolderFileAt(string path) => IsFolderFile(File.ReadAllText(ViewFile(path)));
+
+            static bool IsFolderFile(string xml) => NativeEntryProblem(xml) == null
+                && string.Equals((NativeMetaValue(xml, "TypeGuid") ?? "").Trim().Trim('{', '}'), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase);
 
             // A folder's file beside a POU's, Owner.Folder.xml (Owner.Outer.Inner.xml),
             // as export writes a folder below a POU: the POU whose file's name it
@@ -303,54 +311,109 @@ namespace Cts.Cli
                 return new MemberFolder { Owner = owner.Key, Folder = string.Join("/", names), Path = path };
             }
 
+            // The folder below a POU a native file the IDE has not at its path
+            // holds, by the guid of the IDE's file (compare gives none for an IDE
+            // unchanged since the last sync): the nodes from the POU's down to
+            // the folder's, the POU's first; null for any other file.
+            List<IDictionary<string, object>> MemberFolderNodes(CompareRecord record)
+            {
+                var ideXml = record.HasGuid ? "" : IdeText(record.Path);
+                var guid = record.HasGuid ? record.Guid : ideXml.Length > 0 && NativeEntryProblem(ideXml) == null ? NativeMetaValue(ideXml, "Guid") : null;
+                var lineage = string.IsNullOrWhiteSpace(guid) ? null : Lineage(_work.IdeTree, guid);
+                var at = lineage?.FindLastIndex(node => ProjectModel.HoldsMembers(node.TryGetValue("type", out var type) ? Convert.ToString(type) : null)) ?? -1;
+                if (at < 0 || at == lineage.Count - 1 || !lineage.Skip(at + 1).All(IsFolderNode)
+                    || !_work.IdePathByGuid.ContainsKey(GuidKey(Convert.ToString(lineage[at]["guid"])))) return null;
+                return lineage.Skip(at).ToList();
+            }
+
+            // The folders below a POU whose files the disk deleted (or, with
+            // --force, the IDE alone has), planned once renames and writes are
+            // known.
+            IDictionary<string, object> PlanGoneFolders()
+            {
+                foreach (var record in _goneFolders)
+                {
+                    var refusal = PlanGone(record);
+                    if (refusal != null) return refusal;
+                }
+                return null;
+            }
+
             // A file the disk deleted whose object the IDE has not at its path:
-            // gone on both sides, or a folder below a POU (Owner.Folder.xml),
-            // which the IDE's tree holds below the POU by the guid of the IDE's
-            // file.  As a folder whose directory the disk deleted, that one goes
-            // once the members the text moves out of it are out, unless the disk
-            // deleted its POU, which takes it along.  Refused while the text of
-            // a member keeps it there, or while it holds a member the disk does
-            // not have or a folder whose file the disk still has, which would go
+            // gone on both sides, or a folder below a POU (Owner.Folder.xml).
+            // As a folder whose directory the disk deleted, that one goes once
+            // the members the text moves out of it are out, unless the disk has
+            // no text of its POU (deleted, or deleted while the IDE edited it and
+            // --force deletes it), which takes it along; a POU renamed on disk
+            // keeps it below its new name.  Refused, in a dry run too, while the
+            // text of a member keeps it there, while it holds a member this
+            // import neither deletes nor moves out (one the disk does not have,
+            // or one the IDE put into it), a folder whose file the disk still
+            // has, or, without --force, a folder only the IDE has, which would go
             // with it.
             IDictionary<string, object> PlanGone(CompareRecord record)
             {
-                var lineage = record.HasGuid ? Lineage(_work.IdeTree, record.Guid) : null;
-                var at = lineage?.FindLastIndex(node => ProjectModel.HoldsMembers(node.TryGetValue("type", out var type) ? Convert.ToString(type) : null)) ?? -1;
-                var owner = at < 0 ? null : _work.IdePathByGuid.TryGetValue(GuidKey(Convert.ToString(lineage[at]["guid"])), out var key) ? key : null;
-                if (owner == null || at == lineage.Count - 1 || !lineage.Skip(at + 1).All(IsFolderNode)
-                    || _work.Deleted.Any(deleted => string.Equals(deleted.ObjectPath, owner, StringComparison.OrdinalIgnoreCase)))
+                var nodes = MemberFolderNodes(record);
+                var ideOwner = nodes == null ? null : _work.IdePathByGuid[GuidKey(Convert.ToString(nodes[0]["guid"]))];
+                var owner = ideOwner == null ? null : At(_work.Parsed.Objects, ideOwner) != null ? ideOwner
+                    : _work.Renames.FirstOrDefault(rename => string.Equals(rename.DeletedRecord.ObjectPath, ideOwner, StringComparison.OrdinalIgnoreCase))?.Item.Key;
+                // A file renamed with its POU (FB_Pump.Service.xml) still holds the folder.
+                var renamed = nodes != null && _work.MemberFolders.Any(other =>
+                    GuidKey(NativeMetaValue(File.ReadAllText(ViewFile(other.Path)), "Guid") ?? "") == GuidKey(Convert.ToString(nodes.Last()["guid"])));
+                if (owner == null || renamed)
                 {
                     _work.NativeGone.Add(record);
                     return null;
                 }
-                var folder = string.Join("/", lineage.Skip(at + 1).Select(node => Convert.ToString(node["name"])));
-                var kept = _work.Parsed.Objects.Where(item => item.Key.StartsWith(owner + "/", StringComparison.OrdinalIgnoreCase)
-                    && ((item.Folder ?? "") + "/").StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)).Select(item => item.Path.Last()).ToList();
+                var folder = string.Join("/", nodes.Skip(1).Select(node => Convert.ToString(node["name"])));
+                var kept = _work.Parsed.Objects.Where(item => item.Key.StartsWith(owner + "/", StringComparison.OrdinalIgnoreCase) && InFolder(item.Folder, folder))
+                    .Select(item => item.Path.Last()).ToList();
                 if (kept.Count > 0)
                     return Refused(_call, _work.Data, "removed " + record.Path + ": " + string.Join(", ", kept) + " of " + Path.GetFileName(owner) + " still in the folder "
                         + folder + ", which its Folder pragma names; take the pragma out or put the file back");
-                var inner = Below(lineage.Last()).Where(IsFolderNode).Select(node => GuidKey(Convert.ToString(node["guid"]))).ToList();
+                var inner = Below(nodes.Last()).Where(IsFolderNode).ToList();
                 var still = Directory.GetFiles(ViewFile(ParentKey(record.Path)), "*.xml").Select(file => ExportCommand.Relative(_work.View, file))
-                    .Where(file => FolderFileAt(file) && inner.Contains(GuidKey(NativeMetaValue(File.ReadAllText(ViewFile(file)), "Guid") ?? ""))).ToList();
+                    .Where(file => FolderFileAt(file) && inner.Any(node => GuidKey(Convert.ToString(node["guid"])) == GuidKey(NativeMetaValue(File.ReadAllText(ViewFile(file)), "Guid") ?? ""))).ToList();
                 if (still.Count > 0)
                     return Refused(_call, _work.Data, "removed " + record.Path + ": the folder " + folder + " of " + Path.GetFileName(owner) + " holds the folders of "
                         + string.Join(", ", still.Select(Path.GetFileName)) + ", which would go with it; remove those files too or put this one back");
-                var alone = Below(lineage.Last()).Where(node => !IsFolderNode(node)).Select(node => _work.IdePathByGuid.TryGetValue(GuidKey(Convert.ToString(node["guid"])), out var member) ? member : null)
-                    .Where(member => member != null && At(_work.Parsed.Objects, member) == null
-                        && !_work.Deleted.Any(deleted => string.Equals(deleted.ObjectPath, member, StringComparison.OrdinalIgnoreCase)))
-                    .Select(Path.GetFileName).ToList();
+                var gone = new HashSet<string>(_goneFolders.Select(MemberFolderNodes).Where(other => other != null).Select(other => GuidKey(Convert.ToString(other.Last()["guid"]))));
+                var ideOnly = inner.Where(node => !gone.Contains(GuidKey(Convert.ToString(node["guid"])))).Select(node => Convert.ToString(node["name"])).ToList();
+                if (ideOnly.Count > 0 && !_call.Options.Params.ContainsKey("force"))
+                    return Refused(_call, _work.Data, "removed " + record.Path + ": the folder " + folder + " of " + Path.GetFileName(owner) + " holds " + string.Join(", ", ideOnly)
+                        + " in the IDE, a folder the disk does not have, which would go with it; cts import --force deletes it along");
+                var members = Below(nodes.Last()).Where(node => !IsFolderNode(node)).Select(node => GuidKey(Convert.ToString(node["guid"])))
+                    .Where(member => !GoesOut(member, folder)).ToList();
+                var alone = members.Where(member => !HasText(member)).Select(Name).ToList();
                 if (alone.Count > 0)
                     return Refused(_call, _work.Data, "removed " + record.Path + ": the folder " + folder + " of " + Path.GetFileName(owner) + " holds " + string.Join(", ", alone)
                         + " in the IDE, which the disk does not have and the folder would take along");
-                _work.GoneMemberFolders.Add(new MemberFolder { Owner = owner, Folder = folder, Path = record.Path, Guid = Convert.ToString(lineage.Last()["guid"]) });
+                if (members.Count > 0)
+                    return Refused(_call, _work.Data, "removed " + record.Path + ": the folder " + folder + " of " + Path.GetFileName(owner) + " holds " + string.Join(", ", members.Select(Name))
+                        + " in the IDE, which the IDE put into it and this import leaves there; cts import --force takes the disk's text, or put the file back");
+                _work.GoneMemberFolders.Add(new MemberFolder { Owner = owner, Folder = folder, Path = record.Path, Guid = Convert.ToString(nodes.Last()["guid"]) });
                 return null;
+                string Name(string member) => Path.GetFileName(_work.IdePathByGuid.TryGetValue(member, out var path) ? path : member);
             }
+
+            static bool InFolder(string memberFolder, string folder) => ((memberFolder ?? "") + "/").StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase);
+
+            // Whether this import deletes the member *guid* or writes its text with a Folder pragma outside *folder*.
+            bool GoesOut(string guid, string folder) =>
+                _work.Deleted.Concat(_work.DeletedMembers).Concat(_work.NativeDeletes).Any(record => record.HasGuid && GuidKey(record.Guid) == guid)
+                || _work.ForcedDeletes.Any(deleted => GuidKey(deleted) == guid)
+                || _work.Writes.Any(write => GuidKey(write.Guid) == guid && !InFolder(write.Item.Folder, folder))
+                || _work.Renames.Any(rename => GuidKey(rename.Guid) == guid && !InFolder(rename.Item.Folder, folder));
+
+            // Whether the disk has a text of the IDE's member *guid*, at its key or renamed with its POU.
+            bool HasText(string guid) => _work.IdePathByGuid.TryGetValue(guid, out var path)
+                && (At(_work.Parsed.Objects, path) != null || _work.Renames.Any(rename => GuidKey(rename.Guid) == guid));
 
             bool NewEmptyFolder(CompareRecord record)
             {
                 if (record.Path.EndsWith("/.cds-object.xml", StringComparison.OrdinalIgnoreCase) || _work.IdeByPath.ContainsKey(NativeKey(record.Path))) return false;
                 var full = Path.Combine(_work.View, record.Path.Replace('/', Path.DirectorySeparatorChar));
-                return File.Exists(full) && string.Equals((NativeMetaValue(File.ReadAllText(full), "TypeGuid") ?? "").Trim().Trim('{', '}'), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase);
+                return File.Exists(full) && IsFolderFile(File.ReadAllText(full));
             }
 
             bool NewContainerAt(string key) => _work.NativeRecords.Any(record => record.Category == "added"
@@ -564,7 +627,7 @@ namespace Cts.Cli
             // for the names of the objects that left or came, or whose lines
             // are mostly the same, are one rename; best match first. The
             // members below a renamed object keep their guids by their path below it.
-            internal void MatchRenames()
+            void MatchRenames()
             {
                 _work.Renames = new List<RenameText>();
                 var addedKeys = new HashSet<string>(_work.AddedItems.Select(pair => pair.Item.Key), StringComparer.OrdinalIgnoreCase);
@@ -635,7 +698,7 @@ namespace Cts.Cli
 
             // After the renames: the folders gone from disk, with --force the ones
             // only the IDE has, and the ones whose last object leaves.
-            internal void PlanFolderDeletes()
+            void PlanFolderDeletes()
             {
                 _work.EmptiedFolders = EmptiedFolders(_work.View, _work.Deleted.Concat(_work.NativeDeletes).Concat(_work.Renames.Select(rename => rename.DeletedRecord)).ToList(), _work.IdeNodes).ToList();
                 _work.FolderDeletes = _work.FolderRecords.Where(record => record.Category == "deleted"
