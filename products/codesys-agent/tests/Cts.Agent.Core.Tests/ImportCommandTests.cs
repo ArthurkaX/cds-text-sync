@@ -4523,6 +4523,57 @@ namespace Cts.Agent.Tests
             Assert.All(made, item => Assert.Equal("PLC_Stabur/Plc Logic/Application/FB_Valve.st", item.TryGetValue("path", out var path) ? path : null));
         }
 
+        // The dry run of import --force names a property the IDE deleted, with
+        // its accessors, as made again and their IDE changes as overwritten, as
+        // the import's answer then does, JSON and text alike; it lists none of
+        // them as only the IDE changed, which cts sync would settle, and tells
+        // no one to run the cts import --force it is.
+        [Fact]
+        public void ADryRunOfForceNamesThePropertyTheIdeDeletedAsMadeAgainAsTheImportDoes()
+        {
+            var snapshot = XDocument.Load(Path.Combine(Fixture, "snapshot.xml"));
+            snapshot.Descendants().Where(element => (string)element.Attribute("Name") == "MetaObject"
+                    && element.Elements().Any(child => ((string)child.Attribute("Name") == "Guid" || (string)child.Attribute("Name") == "ParentGuid")
+                        && child.Value == "86ef565f-8a12-49c4-af5a-19efc90edbeb"))
+                .Select(element => element.Parent).ToList().ForEach(entry => entry.Remove());
+            var without = Path.Combine(_root, "without-property.xml");
+            snapshot.Save(without);
+            var current = new Dictionary<string, IDictionary<string, object>>();
+            IDictionary<string, object> Fake(string method, IDictionary<string, object> args)
+            {
+                if (method == "project.export") { File.Copy(without, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); }
+                if (method == "project.tree") return Tree("PLC_Stabur/Plc Logic/Application/FB_Valve".Split('/'));
+                if (method == "objects.create")
+                    return new Dictionary<string, object> { { "guid", "property-guid" }, { "accessors", new List<object>
+                        { new Dictionary<string, object> { { "name", "Get" }, { "guid", "get-guid" } }, new Dictionary<string, object> { { "name", "Set" }, { "guid", "set-guid" } } } } };
+                if (method == "objects.settext") { current[Convert.ToString(args["guid"])] = new Dictionary<string, object>(args); return new Dictionary<string, object>(); }
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", current.Select(pair => { var row = new Dictionary<string, object>(pair.Value); row["guid"] = pair.Key; return (IDictionary<string, object>)row; }).ToList() } };
+                if (method == "objects.export") return new Dictionary<string, object> { { "objects", new List<object>() } };
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }
+            var dry = ImportCommand.Execute(ImportCall(new[] { "--force", "--dry-run" }, Fake, ideStamp: "session:changed"));
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            Assert.Empty(current);
+            var result = ImportCommand.Execute(ImportCall(new[] { "--force" }, Fake, ideStamp: "session:changed"));
+            foreach (var key in new[] { "created_objects", "deleted_objects", "overwritten_ide_changes" })
+                Assert.Equal(Listed(result, key), Listed(dry, key));
+            var file = "PLC_Stabur/Plc Logic/Application/FB_Valve.st";
+            Assert.Equal(new[] { "Get " + file, "P_Open " + file, "Set " + file }, Listed(dry, "created_objects"));
+            Assert.Empty((System.Collections.IEnumerable)((IDictionary<string, object>)dry["objects"])["ide_changed"]);
+            Assert.False(((IDictionary<string, object>)dry["summary"]).ContainsKey("ide_changed"), Json.Pretty(dry));
+            var lines = ImportCommand.Build(dry).Details;
+            Assert.Contains("would recreate P_Open " + file, lines);
+            Assert.Contains("would overwrite the IDE's change of PLC_Stabur/Plc Logic/Application/FB_Valve/P_Open", lines);
+            Assert.DoesNotContain(lines, line => line.StartsWith("ide_changed ", StringComparison.Ordinal) || line.Contains("cts sync", StringComparison.Ordinal)
+                || line.Contains("cts import --force", StringComparison.Ordinal));
+        }
+
+        // The names an import's answer gives under *key*, each made object's with its file, in order.
+        static List<string> Listed(IDictionary<string, object> answer, string key) => answer.TryGetValue(key, out var list)
+            ? ((System.Collections.IEnumerable)list).Cast<object>().Select(item => item is IDictionary<string, object> made ? made["name"] + " " + made["path"] : Convert.ToString(item))
+                .OrderBy(name => name, StringComparer.Ordinal).ToList()
+            : new List<string>();
+
         string SnapshotWithout(string name, string parentGuid)
         {
             var snapshot = XDocument.Load(Path.Combine(Fixture, "snapshot.xml"));

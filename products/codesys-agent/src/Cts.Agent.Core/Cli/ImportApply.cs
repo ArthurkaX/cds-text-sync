@@ -634,9 +634,8 @@ namespace Cts.Cli
                 var takesOver = _work.OtherProject != null && _work.Conflicts.Count == 0 && unappliedGuids.Count == 0;
                 var baseName = CarryBase(_work.Folder, _work.View, carriedFiles, takesOver, _work.Stamps);
                 if (takesOver) SyncBase.SaveProject(_work.Folder, _call.Hello.ProjectPath);
-                var output = BuildPayload(_call, _work.Data, _work.AddedItems, _work.CreatedAccessors, _work.CreatedFolders, _work.Updated, _work.Deleted,
-                    _work.ForcedDeletedNames, _work.ForcedCreateItems, _work.ForcedCreated, _work.FolderDeletes, _work.Renames, _settings, _readBack,
-                    _work.ForceRecords, baseName);
+                var output = BuildPayload(_call, _work.Data, _work.AddedItems, _work.CreatedAccessors, _work.CreatedFolders, _work.Updated,
+                    _work.ForcedCreateItems, _work.ForcedCreated, _work.Renames, _settings, _readBack, _work.ForceRecords, baseName);
                 output["syncing"] = _work.Syncing;
                 if (_work.Stamps.Changed.Count > 0) output["changed_meanwhile"] = _work.Stamps.Changed.ToList();
                 output["to_disk"] = toDisk;
@@ -677,13 +676,11 @@ namespace Cts.Cli
                 output["updated_native_objects"] = _nativeWrites.Where(item => !item.Created).Select(item => item.Name).ToList();
                 output["updated_field_objects"] = _updatedFieldObjects;
                 output["updated_settings"] = _updatedSettings;
-                output["deleted_objects"] = _work.Deleted.Select(item => item.Name).Concat(_work.NativeDeletes.Select(item => item.Name)).Concat(_work.ForcedDeletedNames).Concat(_work.FolderDeletes.Select(Path.GetFileName))
-                    .Concat(_work.GoneMemberFolders.Where(folder => !unappliedGuids.Contains(folder.Guid)).Select(folder => folder.Folder.Split('/').Last())).ToList();
+                output["deleted_objects"] = DeletedObjects(_work, unappliedGuids);
                 var createdObjects = output["created_objects"] as IList<object>;
                 if (createdObjects != null)
-                    createdObjects = createdObjects.Concat(_madeMemberFolders.Select(folder => (object)new Dictionary<string, object> { { "name", folder.Name }, { "path", folder.Path } }))
-                        .Concat(_nativeWrites.Where(item => item.Created).Select(item => (object)new Dictionary<string, object>
-                        { { "name", item.Name }, { "path", item.Path } })).ToList();
+                    createdObjects = createdObjects.Concat(_madeMemberFolders.Select(folder => Made(folder.Name, folder.Path)))
+                        .Concat(_nativeWrites.Where(item => item.Created).Select(item => Made(item.Name, item.Path))).ToList();
                 if (createdObjects != null) output["created_objects"] = createdObjects;
                 if (_work.Conflicts.Count == 0 && unappliedGuids.Count == 0 && !output.ContainsKey("ide_left") && !_work.Settling) ProjectSource.Mark(_call, _work.Folder, _work.View, output);
                 if (_call.Options.Params.ContainsKey("save") && _readBack.Count == 0 && _work.Conflicts.Count == 0

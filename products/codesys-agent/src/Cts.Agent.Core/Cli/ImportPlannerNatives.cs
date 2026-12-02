@@ -21,8 +21,7 @@ namespace Cts.Cli
                 _work.CsvGone = new List<string>();
                 _work.FieldReadBack = new List<IDictionary<string, object>>();
                 // A list only the IDE changed goes to disk after the import; --force gives the IDE the file's rows.
-                var force = _work.HasBase && _call.Options.Params.ContainsKey("force");
-                foreach (var record in _work.CsvRecords.Where(record => record.Category != "ide_changed" || force && !ComparePlanner.IdeDeleted(record)))
+                foreach (var record in _work.CsvRecords.Where(record => record.Category != "ide_changed" || Force && !ComparePlanner.IdeDeleted(record)))
                 {
                     var path = record.Path;
                     // A new object's .csv goes to the IDE with its .xml (a text list's

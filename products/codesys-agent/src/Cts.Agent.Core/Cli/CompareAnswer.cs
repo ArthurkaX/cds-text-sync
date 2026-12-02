@@ -37,6 +37,10 @@ namespace Cts.Cli
                 + (deleted > 0 ? "; cts sync also removes the files of the ones deleted in the IDE" : "");
         }
 
+        // What a modified row adds when the IDE changed the object too, as compare and import --dry-run list it.
+        internal static string ChangedInIdeToo(string category, IDictionary<string, object> item) =>
+            category == "modified" && Equals(item.TryGetValue("ide_changed", out var ide) ? ide : null, true) ? ": changed in the IDE too" : "";
+
         // An object only the IDE changed, as compare and import --dry-run list it; one the IDE deleted says so.
         internal static string IdeChangedLine(IDictionary<string, object> item) => "ide_changed " + item["name"] + " " + item["path"]
             + (Deleted(item) ? ": deleted in the IDE" : "");
@@ -74,8 +78,7 @@ namespace Cts.Cli
             IList<IDictionary<string, object>> Rows(string category) => (objects != null && objects.ContainsKey(category) ? objects[category] as IEnumerable<IDictionary<string, object>> : null)?.ToList() ?? new List<IDictionary<string, object>>();
             foreach (var category in new[] { "modified", "added", "deleted", "not_importable", "ide_changed" }.Concat(objects != null && objects.ContainsKey("unchanged") ? new[] { "unchanged" } : new string[0]))
                 foreach (var item in Rows(category))
-                    answer.Detail(category == "ide_changed" ? IdeChangedLine(item) : category + " " + item["name"] + (item.ContainsKey("path") ? " " + item["path"] : "")
-                        + (category == "modified" && Equals(item.TryGetValue("ide_changed", out var ide) ? ide : null, true) ? ": changed in the IDE too" : ""));
+                    answer.Detail(category == "ide_changed" ? IdeChangedLine(item) : category + " " + item["name"] + (item.ContainsKey("path") ? " " + item["path"] : "") + ChangedInIdeToo(category, item));
             // The rows name files by their path in the view; an agent opens them from the sync folder.
             var view = data.ContainsKey("view") ? Convert.ToString(data["view"]) : ".";
             if (view != "." && objects != null && objects.Values.OfType<IEnumerable<IDictionary<string, object>>>().Any(rows => rows.Any()))

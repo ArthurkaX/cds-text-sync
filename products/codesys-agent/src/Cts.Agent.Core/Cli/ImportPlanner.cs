@@ -64,10 +64,14 @@ namespace Cts.Cli
                 if (_work.Merged.Count > 0) _work.Data["merges"] = _work.Merged;
                 if (_work.Conflicts.Count > 0) { _work.Data["conflicts"] = _work.Conflicts; _work.Data["conflict_next"] = ConflictNext(_call); }
                 if (_work.IdeOlderLeft.Count > 0) _work.Data["ide_older"] = _work.IdeOlderLeft.Select(record => record.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                // What --force or an emptied folder deletes in the IDE, which no row of the plan names as deleted.
-                var shown = new HashSet<string>(_work.FolderRecords.Where(record => record.Category == "deleted").Select(record => FolderKey(record.Path)), StringComparer.OrdinalIgnoreCase);
-                var deletes = _work.ForcedDeletedNames.Concat(_work.FolderDeletes.Where(key => !shown.Contains(key)).Select(key => key + "/")).ToList();
-                if (deletes.Count > 0) _work.Data["would_delete"] = deletes;
+                if (Force) Forced();
+                else
+                {
+                    // What an emptied folder deletes in the IDE, which no row of the plan names as deleted.
+                    var shown = new HashSet<string>(_work.FolderRecords.Where(record => record.Category == "deleted").Select(record => FolderKey(record.Path)), StringComparer.OrdinalIgnoreCase);
+                    var deletes = _work.ForcedDeletedNames.Concat(_work.FolderDeletes.Where(key => !shown.Contains(key)).Select(key => key + "/")).ToList();
+                    if (deletes.Count > 0) _work.Data["would_delete"] = deletes;
+                }
                 // A renamed object counts its members, which it takes along.
                 if (_work.Renames.Count > 0) _work.Data["renames"] = _work.Renames.Where(rename => !rename.WithParent).Select(rename => (object)new Dictionary<string, object>
                     {
@@ -76,6 +80,30 @@ namespace Cts.Cli
                     }).ToList();
                 if (_work.SettingsMoves.Count > 0) _work.Data["moved_settings"] = _work.SettingsMoves.Select(move => (object)new Dictionary<string, object> { { "from", move.From }, { "to", move.To } }).ToList();
                 return _work.Data;
+            }
+
+            // --force with a sync base: the disk's side goes over every change of the IDE.
+            bool Force => _work.HasBase && _call.Options.Params.ContainsKey("force");
+
+            // --force leaves nothing as only the IDE changed it, so the dry run
+            // names, in place of compare's rows of those, what the import
+            // overwrites, deletes and makes again, under the keys its answer
+            // names them by.  What it makes again is what the IDE deleted: a
+            // text object (a property with the accessors its text gives it), a
+            // folder, an object kept as XML, a folder below a POU.
+            void Forced()
+            {
+                ((IDictionary<string, object>)_work.Data["objects"])["ide_changed"] = new List<IDictionary<string, object>>();
+                ((IDictionary<string, object>)_work.Data["summary"]).Remove("ide_changed");
+                if (_work.ForceRecords.Count > 0) _work.Data["overwritten_ide_changes"] = Overwritten(_work.ForceRecords);
+                _work.Data["deleted_objects"] = DeletedObjects(_work, new string[0]);
+                bool IdeDeleted(string path) => _work.Changed.Any(record => record.IdeDeleted && string.Equals(record.Path, path, StringComparison.OrdinalIgnoreCase));
+                _work.Data["created_objects"] = _work.ForcedCreateItems
+                    .SelectMany(item => new[] { item.Path.Last() }.Concat(PropertyAccessors(_work.Parsed, item).Keys).Select(name => Made(name, item.File)))
+                    .Concat(_work.FolderRecords.Where(record => record.Category == "added" && record.IdeDeleted).Select(record => FolderKey(record.Path))
+                        .Select(key => Made(Path.GetFileName(key), key)))
+                    .Concat(_work.NativeImports.Where(record => record.IdeDeleted).Select(record => Made(NativeMetaValue(File.ReadAllText(ViewFile(record.Path)), "Name"), record.Path)))
+                    .Concat(_work.MemberFolders.Where(folder => IdeDeleted(folder.Path)).Select(folder => Made(folder.Folder.Split('/').Last(), folder.Path))).ToList();
             }
 
             // Refusals that need nothing but the plan: another project's base, no base for a merge, no merge tool.
@@ -145,12 +173,11 @@ namespace Cts.Cli
                 _work.NativeIdeTaken = new List<CompareRecord>();
                 _work.Folder = Convert.ToString(_work.Data["sync_folder"]);
                 _work.View = ViewFolder.Of(_work.Folder);
-                var force = _work.HasBase && _call.Options.Params.ContainsKey("force");
-                _work.ForceRecords = force ? _work.Changed.Where(record => !IsFolderRecord(record) && (record.Category == "ide_changed"
+                _work.ForceRecords = Force ? _work.Changed.Where(record => !IsFolderRecord(record) && (record.Category == "ide_changed"
                     || record.IdeChanged)).ToList() : new List<CompareRecord>();
                 // --force: a folder the IDE deleted (or renamed) is made again; one only the IDE
                 // has goes once the forced deletes emptied it.
-                if (force)
+                if (Force)
                     foreach (var record in _work.Changed.Where(record => IsFolderRecord(record) && ComparePlanner.IdeDeleted(record)))
                         record.Category = "added";
                 _work.Stamps = ViewStamps.Take(_work.View);
@@ -196,7 +223,7 @@ namespace Cts.Cli
                     if (own == null || !_work.IdeNodes.TryGetValue(key, out var node)
                         || !string.Equals(node.Type, ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase)) continue;
                     // What only the IDE changed, sync writes to disk and import leaves, unless --force.
-                    if (!force && (container.Category == "ide_changed" || own.Category == "ide_changed")) continue;
+                    if (!Force && (container.Category == "ide_changed" || own.Category == "ide_changed")) continue;
                     var onDisk = new[] { container.Path, own.Path }.Where(path => File.Exists(ViewFile(path))).ToList();
                     if (onDisk.Count != 1 || !FolderFileAt(onDisk[0])) continue;
                     _work.FolderRecords.Remove(container);
@@ -208,7 +235,7 @@ namespace Cts.Cli
                 // --force: a container the IDE changed whose file the disk still has (a device that
                 // lists one module less after the IDE deleted a device below it) gets the disk's
                 // file, after the objects below it are made again; only one the IDE alone has goes.
-                if (force)
+                if (Force)
                     foreach (var container in _work.FolderRecords.Where(record => record.Category == "ide_changed" && File.Exists(ViewFile(record.Path))).ToList())
                     {
                         _work.FolderRecords.Remove(container);
@@ -221,7 +248,7 @@ namespace Cts.Cli
                 // none), so the folder's file, not the native objects' path, places it.
                 _work.MemberFolders = new List<MemberFolder>();
                 foreach (var record in _work.NativeRecords.Where(record => record.Category == "added" || record.Category == "modified"
-                    || force && record.Category == "ide_changed").ToList())
+                    || Force && record.Category == "ide_changed").ToList())
                 {
                     var folder = MemberFolderAt(record.Path);
                     if (folder == null) continue;
@@ -716,7 +743,7 @@ namespace Cts.Cli
             {
                 _work.EmptiedFolders = EmptiedFolders(_work.View, _work.Deleted.Concat(_work.NativeDeletes).Concat(_work.Renames.Select(rename => rename.DeletedRecord)).ToList(), _work.IdeNodes).ToList();
                 _work.FolderDeletes = _work.FolderRecords.Where(record => record.Category == "deleted"
-                        || record.Category == "ide_changed" && _work.HasBase && _call.Options.Params.ContainsKey("force"))
+                        || record.Category == "ide_changed" && Force)
                     .Select(record => FolderKey(record.Path))
                     .Concat(_work.EmptiedFolders)
                     .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(key => key.Count(ch => ch == '/')).ToList();

@@ -468,6 +468,57 @@ namespace Cts.Agent.Tests
             AssertInStep(ide);
         }
 
+        // The dry run of import --force names what the import deletes, makes
+        // again and overwrites as the import's answer then does: a folder only
+        // the IDE has inside one below a POU whose file the disk deleted as
+        // deleted with it, the folders below a POU the IDE deleted as made
+        // again.  It lists none of them as only the IDE changed, which cts sync
+        // would settle, and tells no one to run the cts import --force it is.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ADryRunOfForceNamesWhatTheImportDeletesAndMakesAgainAsItsAnswerDoes(bool ideDeleted)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            const string oldGuid = "f0000000-0000-0000-0000-000000000002";
+            if (ideDeleted)
+            {
+                ide.Move(ide.GuidOf("M_Toggle"), ide.AddFolder("Old", oldGuid, ide.AddFolder("Service", ServiceGuid, valve)));
+                ExportFrom(ide);
+                ide.Delete(ServiceGuid);
+            }
+            else
+            {
+                ide.AddFolder("Service", ServiceGuid, valve);
+                ExportFrom(ide);
+                File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+                ide.AddFolder("Old", oldGuid, ServiceGuid);
+            }
+            var dry = RunOn(ide, "import", "--force", "--dry-run");
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+            var result = RunOn(ide, "import", "--force");
+            foreach (var key in new[] { "created_objects", "deleted_objects", "overwritten_ide_changes" })
+                Assert.Equal(Listed(result, key), Listed(dry, key));
+            var lines = ImportCommand.Build(dry).Details;
+            if (ideDeleted)
+            {
+                Assert.Contains("Old PLC_Stabur/Plc Logic/Application/FB_Valve.Service.Old.xml", Listed(dry, "created_objects"));
+                Assert.Contains("would recreate Service PLC_Stabur/Plc Logic/Application/FB_Valve.Service.xml", lines);
+            }
+            else
+            {
+                Assert.Equal(new[] { "Old", "Service" }, Listed(dry, "deleted_objects"));
+                Assert.Contains("would delete Old in the IDE", lines);
+            }
+            Assert.Empty((System.Collections.IEnumerable)((IDictionary<string, object>)dry["objects"])["ide_changed"]);
+            Assert.False(((IDictionary<string, object>)dry["summary"]).ContainsKey("ide_changed"), Json.Pretty(dry));
+            Assert.DoesNotContain(lines, line => line.StartsWith("ide_changed ", StringComparison.Ordinal) || line.Contains("cts sync", StringComparison.Ordinal)
+                || line.Contains("cts import --force", StringComparison.Ordinal));
+            AssertInStep(ide);
+        }
+
         // The same without --force: the import and its dry run refuse alike,
         // saying the POU was deleted on disk and changed in the IDE and what
         // settles it, before anything changes.
@@ -490,6 +541,22 @@ namespace Cts.Agent.Tests
             Assert.Contains("cts import --force deletes it", failure.Message);
             Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
             Assert.True(ide.Has(valve));
+        }
+
+        // A dry run counts in its first line, as compare does, an object changed
+        // on disk and in the IDE (both=1), and its row says so, where only an
+        // ide_changed=0 stood beside the POU the IDE edited and the disk deleted.
+        [Fact]
+        public void ADryRunCountsAndNamesAPouChangedOnDiskAndInTheIdeAsCompareDoes()
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            ExportFrom(ide);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.st"));
+            ide.Reply("objects.settext", new Dictionary<string, object> { { "guid", valve }, { "implementation", "; (* edited in the IDE *)" } });
+            var answer = ImportCommand.Build(RunOn(ide, "import", "--dry-run"));
+            Assert.Contains(new KeyValuePair<string, object>("both", 1), answer.Pairs);
+            Assert.Contains("modified FB_Valve PLC_Stabur/Plc Logic/Application/FB_Valve.st: changed in the IDE too", answer.Details);
         }
 
         // A file beside a POU's that does not parse, as the folder's file of one

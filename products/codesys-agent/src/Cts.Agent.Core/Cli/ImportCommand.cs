@@ -24,6 +24,8 @@ namespace Cts.Cli
                 var answer = new Answer().Add("modified", JsonMap.Int(summary, "modified")).Add("added", JsonMap.Int(summary, "added") - renamedObjects)
                     .Add("deleted", JsonMap.Int(summary, "deleted") - renamedObjects).Add("not_importable", JsonMap.Int(summary, "not_importable"))
                     .Add("ide_changed", JsonMap.Int(summary, "ide_changed"));
+                // Changed on disk and in the IDE, which compare counts too and the modified rows say.
+                if (JsonMap.Int(summary, "both") > 0) answer.Add("both", JsonMap.Int(summary, "both"));
                 if (renames.Count > 0) answer.Add("renamed", renames.Count);
                 var conflicts = Items(data.TryGetValue("conflicts", out var rawConflicts) ? rawConflicts : null);
                 if (conflicts.Count > 0) answer.Add("conflicts", conflicts.Count);
@@ -37,9 +39,13 @@ namespace Cts.Cli
                 foreach (var category in new[] { "modified", "added", "deleted", "not_importable", "ide_changed" })
                     if (objects != null && objects.TryGetValue(category, out var raw) && Items(raw) is var rows && rows.Any())
                         foreach (var item in rows.Where(row => !renamedFiles.Contains(Convert.ToString(row["path"]))))
-                            answer.Detail(category == "ide_changed" ? ComparePlanner.IdeChangedLine(item) : category + " " + item["name"] + " " + item["path"]);
+                            answer.Detail(category == "ide_changed" ? ComparePlanner.IdeChangedLine(item) : category + " " + item["name"] + " " + item["path"] + ComparePlanner.ChangedInIdeToo(category, item));
                 foreach (var rename in renames) answer.Detail("renamed " + rename["from"] + " -> " + rename["to"] + ": the object keeps its GUID");
                 foreach (var name in Values(data, "would_delete")) answer.Detail("would delete " + name + " in the IDE");
+                // Under --force: what it does to the IDE's changes, which it lists in place of them.
+                foreach (var name in Values(data, "deleted_objects")) answer.Detail("would delete " + name + " in the IDE");
+                foreach (var made in Items(data.TryGetValue("created_objects", out var rawMade) ? rawMade : null)) answer.Detail("would recreate " + made["name"] + " " + made["path"]);
+                foreach (var path in Values(data, "overwritten_ide_changes")) answer.Detail("would overwrite the IDE's change of " + path);
                 foreach (var move in Items(data.TryGetValue("moved_settings", out var rawMoves) ? rawMoves : null))
                     answer.Detail("would move " + move["from"] + " -> " + move["to"] + ": the settings follow their object to the folder its Folder pragma names");
                 if (objects != null && objects.TryGetValue("ide_changed", out var changed) && Items(changed) is var ideRows && ideRows.Any())
@@ -277,9 +283,8 @@ namespace Cts.Cli
 
         static IDictionary<string, object> BuildPayload(CliCall call, IDictionary<string, object> data,
             IList<AddedText> addedItems, IList<(string Name, string Path)> createdAccessors,
-            IList<string> createdFolders, IList<string> updated, IList<CompareRecord> deleted,
-            IList<string> forcedDeletedNames, IList<StViewObject> forcedCreateItems, IList<string> forcedCreated,
-            IList<string> folderDeletes, IList<RenameText> renames,
+            IList<string> createdFolders, IList<string> updated,
+            IList<StViewObject> forcedCreateItems, IList<string> forcedCreated, IList<RenameText> renames,
             IList<string> settings, IList<IDictionary<string, object>> readBack, IList<CompareRecord> forceRecords,
             string baseName)
         {
@@ -288,15 +293,14 @@ namespace Cts.Cli
                 { "created_text_objects", addedItems.Select(pair => pair.Record.Name).Concat(createdAccessors.Select(accessor => accessor.Name)).Concat(forcedCreated).ToList() }, { "created_native_objects", createdFolders.Select(Path.GetFileName).ToList() },
                 { "updated_text_objects", updated },
                 { "updated_field_objects", new List<string>() }, { "updated_native_objects", new List<string>() },
-                { "created_objects", addedItems.Select(pair => (object)new Dictionary<string, object> { { "name", pair.Record.Name }, { "path", pair.Record.Path } })
-                    .Concat(forcedCreateItems.Select(item => (object)new Dictionary<string, object> { { "name", item.Path.Last() }, { "path", item.File } }))
-                    .Concat(createdAccessors.Select(accessor => (object)new Dictionary<string, object> { { "name", accessor.Name }, { "path", accessor.Path } }))
-                    .Concat(createdFolders.Select(key => (object)new Dictionary<string, object> { { "name", Path.GetFileName(key) }, { "path", key } })).ToList() },
-                { "deleted_objects", deleted.Select(item => item.Name).Concat(forcedDeletedNames).Concat(folderDeletes.Select(Path.GetFileName)).ToList() },
+                { "created_objects", addedItems.Select(pair => Made(pair.Record.Name, pair.Record.Path))
+                    .Concat(forcedCreateItems.Select(item => Made(item.Path.Last(), item.File)))
+                    .Concat(createdAccessors.Select(accessor => Made(accessor.Name, accessor.Path)))
+                    .Concat(createdFolders.Select(key => Made(Path.GetFileName(key), key))).ToList() },
                 { "renamed_objects", renames.Where(rename => !rename.WithParent).Select(rename => rename.Item.Key).ToList() }, { "settings", settings },
                 { "saved", false }, { "unapplied_objects", readBack }, { "base", baseName ?? data["base"] },
             };
-            if (forceRecords.Count > 0) output["overwritten_ide_changes"] = forceRecords.Select(record => string.IsNullOrEmpty(record.ObjectPath) ? record.Path : record.ObjectPath).Distinct().ToList();
+            if (forceRecords.Count > 0) output["overwritten_ide_changes"] = Overwritten(forceRecords);
             if (data.TryGetValue("timings", out var resultTimings)) output["timings"] = resultTimings;
             if (data.TryGetValue("libraries_not_loaded", out var notLoaded)) output["libraries_not_loaded"] = notLoaded;
             if (readBack.Count > 0)
@@ -311,6 +315,20 @@ namespace Cts.Cli
             }
             return output;
         }
+
+        // An object the import makes, as its answer names it, and its dry run under --force.
+        static object Made(string name, string path) => new Dictionary<string, object> { { "name", name }, { "path", path } };
+
+        // The IDE's changes --force overwrites: each object's view path, its file's for one without.
+        static List<string> Overwritten(IEnumerable<CompareRecord> forceRecords) =>
+            forceRecords.Select(record => string.IsNullOrEmpty(record.ObjectPath) ? record.Path : record.ObjectPath).Distinct().ToList();
+
+        // The IDE's objects the import deletes, by name, as its answer names them
+        // and its dry run under --force beforehand; a folder below a POU the IDE
+        // did not let go (its guid among *unapplied*) stays out.
+        static List<string> DeletedObjects(ImportWork work, ICollection<string> unapplied) =>
+            work.Deleted.Select(item => item.Name).Concat(work.NativeDeletes.Select(item => item.Name)).Concat(work.ForcedDeletedNames).Concat(work.FolderDeletes.Select(Path.GetFileName))
+                .Concat(work.GoneMemberFolders.Where(folder => !unapplied.Contains(folder.Guid)).Select(folder => folder.Folder.Split('/').Last())).ToList();
 
         static string Refusal(CliCall call, IDictionary<string, object> data, IList<CompareRecord> changed)
         {
