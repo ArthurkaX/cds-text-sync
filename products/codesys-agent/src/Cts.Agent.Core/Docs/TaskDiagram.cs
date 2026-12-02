@@ -10,7 +10,9 @@ namespace Cts.Docs
     // same application reads or writes, a line per task and GVL saying how
     // many such variables it writes and reads, and each program two tasks
     // run or whose block instance two call. A variable every task only reads passes nothing between them. What the Concurrency
-    // rules report is red. Given an earlier version too, the drawing is both:
+    // rules report is red and counted, not what the configuration, a
+    // cts:ignore-file directive, a suppression or the baseline hides from
+    // them. Given an earlier version too, the drawing is both:
     // what is gone dotted and grey, what is new thick, the counts as they
     // were, and the hazards fixed and the new ones listed.
     internal static class TaskDiagram
@@ -44,15 +46,16 @@ namespace Cts.Docs
         // The tasks of the project *now* and what they share; with *name*
         // (a task or a GVL) what that task shares, or that GVL's variables
         // one by one. With *then* (the same project earlier), both versions
-        // in one drawing. Null when *name* names neither.
-        internal static Dictionary<string, object> Render(TaskAccess now, TaskAccess then, string name)
+        // in one drawing. A hazard *hidden* leaves out is drawn as what the
+        // tasks share, not as a hazard. Null when *name* names neither.
+        internal static Dictionary<string, object> Render(TaskAccess now, TaskAccess then, string name, Func<TaskHazard, bool> hidden)
         {
             var gvl = Gvl(now, name) ?? (then == null ? null : Gvl(then, name));
             var task = gvl != null || string.IsNullOrEmpty(name) ? null
                 : (now.Task(null, name) ?? then?.Task(null, name))?.Name;
             if (!string.IsNullOrEmpty(name) && gvl == null && task == null) return null;
-            var drawn = Read(now, gvl, task);
-            var was = then == null ? null : Read(then, gvl, task);
+            var drawn = Read(now, gvl, task, hidden);
+            var was = then == null ? null : Read(then, gvl, task, hidden);
 
             var ids = new Dictionary<string, string>(StringComparer.Ordinal);
             string Id(string key) => ids.TryGetValue(key, out var id) ? id : ids[key] = "n" + (ids.Count + 1);
@@ -150,16 +153,17 @@ namespace Cts.Docs
         }
 
         // What there is to draw on its own: each task that shares something
-        // and each GVL two tasks share, with the hazards each is in.
-        internal static List<object> Entries(TaskAccess access)
+        // and each GVL two tasks share, with the hazards each is in that
+        // *hidden* does not leave out.
+        internal static List<object> Entries(TaskAccess access, Func<TaskHazard, bool> hidden)
         {
-            var version = Read(access, null, null);
+            var version = Read(access, null, null, hidden);
             var entries = new List<object>();
             foreach (var name in version.Tasks.Values.Select(task => task.Name).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
                 entries.Add(new Dictionary<string, object>
                 {
                     ["name"] = name, ["kind"] = "TASK",
-                    ["hazards"] = access.Hazards.Count(hazard => hazard.Tasks.Concat(hazard.Readers).Any(task => task.Name.Equals(name, StringComparison.OrdinalIgnoreCase))),
+                    ["hazards"] = access.Hazards.Count(hazard => !hidden(hazard) && hazard.Tasks.Concat(hazard.Readers).Any(task => task.Name.Equals(name, StringComparison.OrdinalIgnoreCase))),
                 });
             // A program with instances two tasks call opens on its variables, as a GVL does.
             foreach (var gvl in version.Nodes.Values.Where(node => node.Shape == "gvl" || node.Shape == "program" && Gvl(access, node.Label) != null)
@@ -193,8 +197,9 @@ namespace Cts.Docs
             : access.Globals.Select(shared => shared.Gvl).FirstOrDefault(unit => Snapshot.LastSegment(unit.QualifiedName).Equals(name, StringComparison.OrdinalIgnoreCase) || unit.QualifiedName.Equals(name, StringComparison.OrdinalIgnoreCase));
 
         // What one version shares: per GVL, or with *gvl* per variable of it;
-        // with *task* only what that task shares.
-        static Version Read(TaskAccess access, Unit gvl, string task)
+        // with *task* only what that task shares; the hazards *hidden* does
+        // not leave out.
+        static Version Read(TaskAccess access, Unit gvl, string task, Func<TaskHazard, bool> hidden)
         {
             var version = new Version();
             // A program's instances are the program's: one node with the program two tasks run.
@@ -248,6 +253,7 @@ namespace Cts.Docs
                         edge.Variable = false;
                     }
                 }
+                if (hidden(hazard)) continue;
                 version.Nodes[node].Hazards++;
                 foreach (var each in hazard.Tasks.Concat(hazard.Readers)) EdgeOf(each, node).Hazards++;
                 version.Hazards[hazard.Key] = new KeyValuePair<string, string>(Describe(hazard), node);

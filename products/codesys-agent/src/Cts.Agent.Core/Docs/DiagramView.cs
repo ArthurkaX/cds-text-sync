@@ -31,8 +31,8 @@ namespace Cts.Docs
 
         // What the page shows of the project *project*: its classes and the
         // objects that call, each drawn at each depth, what its tasks share
-        // and each move that leaves fewer hazards the rules report (none
-        // *hidden* leaves out) drawn before and after,
+        // with the hazards the rules report (none *hidden* leaves out) and
+        // each move that leaves fewer of them drawn before and after,
         // which folders use which, and its machines.
         internal static Dictionary<string, object> Model(string project, List<DocSymbol> symbols, Dictionary<string, List<string>> tasks, TaskAccess access, Func<TaskHazard, bool> hidden, ProjectStructure structure, List<KeyValuePair<string, string>> machines)
         {
@@ -65,14 +65,14 @@ namespace Cts.Docs
                 roots.Add(new Dictionary<string, object> { ["name"] = symbol.Name, ["kind"] = symbol.Kind, ["calls"] = calls });
                 foreach (var depth in CallDepths) diagrams["calls|" + symbol.Name + "|" + depth] = CallDiagram.Render(symbols, tasks, symbol.Name, depth)["mermaid"];
             }
-            diagrams["tasks||0"] = TaskDiagram.Render(access, null, null)["mermaid"];
-            var shared = TaskDiagram.Entries(access);
-            foreach (Dictionary<string, object> entry in shared) diagrams["tasks|" + entry["name"] + "|0"] = TaskDiagram.Render(access, null, (string)entry["name"])["mermaid"];
+            diagrams["tasks||0"] = TaskDiagram.Render(access, null, null, hidden)["mermaid"];
+            var shared = TaskDiagram.Entries(access, hidden);
+            foreach (Dictionary<string, object> entry in shared) diagrams["tasks|" + entry["name"] + "|0"] = TaskDiagram.Render(access, null, (string)entry["name"], hidden)["mermaid"];
             var moves = new List<object>();
             foreach (var move in access.Moves(hidden))
             {
                 moves.Add(TaskDiagram.Entry(move));
-                diagrams["tasks|" + move + "|0"] = TaskDiagram.Render(access.With(new[] { move }), access, null)["mermaid"];
+                diagrams["tasks|" + move + "|0"] = TaskDiagram.Render(access.With(new[] { move }), access, null, hidden)["mermaid"];
             }
             diagrams["folders||0"] = ModuleDiagram.Render(structure, null, null)["mermaid"];
             var folders = ModuleDiagram.Entries(structure);

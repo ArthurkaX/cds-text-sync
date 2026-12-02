@@ -326,5 +326,99 @@ namespace Cts.Agent.Tests
             }
             finally { Directory.Delete(root, true); }
         }
+
+        [Fact]
+        public void A_hazard_the_rules_do_not_report_is_neither_counted_nor_red_in_the_drawing()
+        {
+            var files = new Dictionary<string, string>
+            {
+                ["GVL_Shown.st"] = "VAR_GLOBAL\n    a : INT;\nEND_VAR\n",
+                ["GVL_Known.st"] = "// cts:ignore-file CTS0102 -- written by both on purpose\nVAR_GLOBAL\n    b : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL_Shown.a := 1;\nGVL_Known.b := 1;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL_Shown.a := 2;\nGVL_Known.b := 2;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                Task(view, "TaskFast", 1, 10, "Fast");
+                Task(view, "TaskSlow", 1, 10, "Slow");
+            });
+            try
+            {
+                var (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=1", output);
+                Assert.Contains("[(\"GVL_Shown<br>1 hazard\")]", output);
+                Assert.Contains("[(\"GVL_Known\")]", output);
+                // Only the two lines to GVL_Shown are red.
+                Assert.Contains("linkStyle 2,3 stroke:#c62828", output);
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=1 moves=2", output);
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--move", "Fast=TaskSlow", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=0 ", output);
+                Assert.Contains(" hazards_before=1", output);
+                Assert.DoesNotContain("GVL_Known<br>1 hazard", output);
+                var page = Path.Combine(root, "page.html");
+                (code, output, _) = CliTests.RunLocal("diagram", "view", "--out", page, "--no-open", "--workspace", root);
+                Assert.True(code == 0, output);
+                var html = File.ReadAllText(page);
+                Assert.Contains("GVL_Shown\\u003cbr>1 hazard → 0", html);
+                Assert.DoesNotContain("GVL_Known\\u003cbr>1 hazard", html);
+
+                // A rule turned off, and the baseline, hide it the same way.
+                File.WriteAllText(Path.Combine(root, "cds-text-sync.json"), "{\"analyze\": {\"rules\": {\"CTS0102\": {\"enabled\": false}}}}");
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=0", output);
+                File.Delete(Path.Combine(root, "cds-text-sync.json"));
+                Assert.Equal(0, CliTests.RunLocal("analyze", "baseline", "create", "--workspace", root).code);
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=0 moves=0", output);
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public void Of_two_hazards_the_baseline_cannot_tell_apart_only_those_it_holds_are_hidden()
+        {
+            // Two applications run the same programs from the POU pool: each
+            // has the hazard, and both findings have one fingerprint but for
+            // their number.
+            var files = new Dictionary<string, string>
+            {
+                ["GVL.st"] = "VAR_GLOBAL\n    a : INT;\nEND_VAR\n",
+                ["Fast.st"] = "PROGRAM Fast\n// --- implementation ---\nGVL.a := 1;\n",
+                ["Slow.st"] = "PROGRAM Slow\n// --- implementation ---\nGVL.a := 2;\n",
+            };
+            var root = Folder(files, view =>
+            {
+                AnalyzeTests.WriteTask(view, "TaskFast", 1, new[] { "Fast" }, "App1");
+                AnalyzeTests.WriteTask(view, "TaskSlow", 2, new[] { "Slow" }, "App1");
+            });
+            try
+            {
+                Assert.Equal(0, CliTests.RunLocal("analyze", "baseline", "create", "--workspace", root).code);
+                var view = Path.Combine(root, "project-view");
+                AnalyzeTests.WriteTask(view, "TaskA", 1, new[] { "Fast" }, "App2");
+                AnalyzeTests.WriteTask(view, "TaskB", 2, new[] { "Slow" }, "App2");
+                // cts analyze hides the first, as the baseline numbered it, and reports the other.
+                var (code, output, _) = CliTests.RunLocal("analyze", "--workspace", root);
+                Assert.Contains("findings=1 ", output);
+                var reported = Assert.Single(output.Split('\n').Where(line => line.StartsWith("[CTS0102]", StringComparison.Ordinal)));
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=1", output);
+                // The moves fix the one it reports.
+                (code, output, _) = CliTests.RunLocal("diagram", "tasks", "--moves", "--workspace", root);
+                Assert.True(code == 0, output);
+                Assert.Contains(" hazards=1 ", output);
+                Assert.Contains("  fixed: CTS0102 'GVL.a'", output);
+                var task = reported.Contains("'TaskA'") ? "'TaskA'" : "'TaskFast'";
+                Assert.All(output.Split('\n').Where(line => line.StartsWith("  fixed: ", StringComparison.Ordinal)), line => Assert.Contains(task, line));
+            }
+            finally { Directory.Delete(root, true); }
+        }
     }
 }

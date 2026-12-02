@@ -268,8 +268,8 @@ namespace Cts.Agent.Tests
             {
                 Task(root, "TaskFast", 1, "10", "Fast");
                 Task(root, "TaskSlow", 2, "20", "Slow");
-            }, files, access => (TaskDiagram.Entries(access).Cast<Dictionary<string, object>>().Select(entry => entry["name"] + " " + entry["kind"]).ToList(),
-                (string)TaskDiagram.Render(access, null, null)["mermaid"]));
+            }, files, access => (TaskDiagram.Entries(access, hazard => false).Cast<Dictionary<string, object>>().Select(entry => entry["name"] + " " + entry["kind"]).ToList(),
+                (string)TaskDiagram.Render(access, null, null, hazard => false)["mermaid"]));
             Assert.Equal(new[] { "TaskFast TASK", "TaskSlow TASK", "Fast PROGRAM" }, entries);
             Assert.Contains("[[\"Fast<br>1 hazard\"]]", mermaid);
         }

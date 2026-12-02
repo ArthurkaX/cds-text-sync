@@ -70,7 +70,8 @@ namespace Cts.Cli
                 Summary = "Draw what the tasks share as a mermaid flowchart, and how that changed since a commit (offline)",
                 Description = "A mermaid flowchart of the sync folder's project: each task, and each GVL whose variables the code of two or more "
                     + "tasks of one application reaches, a line per task and GVL with how many of them the task writes and reads; each program "
-                    + "two tasks run or whose block instance two call. What the Concurrency rules report (CTS0102-CTS0104) is red and counted as hazards. NAME draws what one task "
+                    + "two tasks run or whose block instance two call. What the Concurrency rules report (CTS0102-CTS0104) is red and counted as hazards, not what the baseline, a suppression, a "
+                    + "cts:ignore-file directive or the configuration hides. NAME draws what one task "
                     + "shares, or one GVL's or program's variables one by one. --since REF draws the version of a commit, branch or tag in the same picture: "
                     + "what is gone dotted and grey, what is new thick, the counts as they were, and lists the hazards fixed and the new ones; "
                     + "the work tree and git's index stay as they are. --move CODE=TASK draws the project as it would be with CODE run by "
@@ -146,16 +147,17 @@ namespace Cts.Cli
             TaskAccess now;
             try { now = moves.Count > 0 ? current.With(moves) : current; }
             catch (InvalidOperationException error) { throw Failure("tasks", error.Message); }
+            var hidden = Hidden(workspace, snapshot, current, "tasks");
             if (options.Params.ContainsKey("moves"))
             {
                 if (name != null || since != null) throw Failure("tasks", "--moves takes no NAME and no --since: it weighs every hazard of the project as it is");
-                var found = now.Moves(Hidden(workspace, snapshot, current, "tasks"));
-                var listed = new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count, ["moves"] = found.Select(move => (object)TaskDiagram.Entry(move)).ToList(), ["project_view"] = workspace.View };
+                var found = now.Moves(hidden);
+                var listed = new Dictionary<string, object> { ["diagram"] = "tasks", ["hazards"] = now.Hazards.Count(hazard => !hidden(hazard)), ["moves"] = found.Select(move => (object)TaskDiagram.Entry(move)).ToList(), ["project_view"] = workspace.View };
                 listed["draw"] = Drawn(found)?.ToString();
                 return Moved(listed, moves);
             }
-            if (string.IsNullOrEmpty(since)) return Moved(Tasks(TaskDiagram.Render(now, moves.Count > 0 ? current : null, name), workspace, name), moves);
-            var data = Tasks(TaskDiagram.Render(now, Earlier(workspace, since, "tasks", TaskDiagram.Access), name), workspace, name);
+            if (string.IsNullOrEmpty(since)) return Moved(Tasks(TaskDiagram.Render(now, moves.Count > 0 ? current : null, name, hidden), workspace, name), moves);
+            var data = Tasks(TaskDiagram.Render(now, Earlier(workspace, since, "tasks", TaskDiagram.Access), name, hidden), workspace, name);
             data["since"] = since;
             return Moved(data, moves);
         }
@@ -265,9 +267,22 @@ namespace Cts.Cli
                 var config = AnalyzeConfig.Load(workspace.Root, RuleCatalog.Ids);
                 var rules = Runner.Select(config, null).Where(rule => TaskHazard.Rules.Contains(rule.Id)).ToList();
                 var result = Runner.Run(snapshot, config, rules, (number, count, rule) => { });
+                var contexts = result.Findings.GroupBy(finding => finding.RuleId + "\n" + finding.UnitId + "\n" + finding.Anchor).ToDictionary(group => group.Key, group => group.First().Context, StringComparer.Ordinal);
                 Runner.Filter(result, workspace.StateDir);
-                var shown = new HashSet<string>(result.Findings.Select(finding => finding.RuleId + "\n" + finding.UnitId + "\n" + finding.Anchor), StringComparer.Ordinal);
-                var hidden = new HashSet<string>(access.Hazards.Where(hazard => !shown.Contains(hazard.Rule + "\n" + hazard.Unit.Id + "\n" + hazard.Anchor)).Select(hazard => hazard.Key), StringComparer.Ordinal);
+                var shown = new HashSet<string>(result.Findings.Select(finding => finding.Fingerprint), StringComparer.Ordinal);
+                // Each hazard's finding by its fingerprint: the findings of
+                // one global two applications share differ only by their
+                // number, which counts them in the order the rules report
+                // them, the hazards' order, and the baseline may hold one.
+                var hidden = new HashSet<string>(StringComparer.Ordinal);
+                var numbers = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var hazard in access.Hazards)
+                {
+                    var at = hazard.Rule + "\n" + hazard.Unit.Id + "\n" + hazard.Anchor;
+                    numbers.TryGetValue(at, out var number);
+                    numbers[at] = number + 1;
+                    if (!contexts.TryGetValue(at, out var context) || !shown.Contains(Fingerprints.Of(hazard.Rule, hazard.Unit.Id, hazard.Anchor, context, number))) hidden.Add(hazard.Key);
+                }
                 var on = new HashSet<string>(rules.Select(rule => rule.Id), StringComparer.Ordinal);
                 return hazard =>
                 {
