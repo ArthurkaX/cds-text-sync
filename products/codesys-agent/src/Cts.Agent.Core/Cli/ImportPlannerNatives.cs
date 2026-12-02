@@ -250,12 +250,12 @@ namespace Cts.Cli
 
             // The IDE object a native file holds.  Same-named siblings share one
             // IDE path, their files told apart by a __<guid> suffix, so the
-            // object is the one of the file's GUID (or compare's, for a file
+            // object is the one of the file's GUID (or the IDE's, for a file
             // gone) when the IDE has it at the file's place; else the one at
             // the file's path.
             bool InIde(CompareRecord record, string fullPath, ref string key, out string guid)
             {
-                var own = File.Exists(fullPath) ? NativeMetaValue(File.ReadAllText(fullPath), "Guid") : record.HasGuid ? record.Guid : null;
+                var own = File.Exists(fullPath) ? NativeMetaValue(File.ReadAllText(fullPath), "Guid") : IdeGuid(record);
                 if (!string.IsNullOrWhiteSpace(own) && _work.IdePathByGuid.TryGetValue(GuidKey(own), out var idePath)
                     && (string.Equals(key, idePath, StringComparison.OrdinalIgnoreCase)
                         || string.Equals(key, idePath + "__" + GuidKey(own).Substring(0, 8), StringComparison.OrdinalIgnoreCase)

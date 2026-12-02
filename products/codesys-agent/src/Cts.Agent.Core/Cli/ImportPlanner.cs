@@ -311,14 +311,22 @@ namespace Cts.Cli
                 return new MemberFolder { Owner = owner.Key, Folder = string.Join("/", names), Path = path };
             }
 
+            // The guid of the IDE's object of a native file the disk has not:
+            // compare's, or the one the IDE's file names, as compare gives none
+            // for an IDE unchanged since the last sync; null for none.
+            string IdeGuid(CompareRecord record)
+            {
+                if (record.HasGuid) return record.Guid;
+                var ideXml = IdeText(record.Path);
+                return ideXml.Length > 0 && NativeEntryProblem(ideXml) == null ? NativeMetaValue(ideXml, "Guid") : null;
+            }
+
             // The folder below a POU a native file the IDE has not at its path
-            // holds, by the guid of the IDE's file (compare gives none for an IDE
-            // unchanged since the last sync): the nodes from the POU's down to
-            // the folder's, the POU's first; null for any other file.
+            // holds, by the guid of the IDE's file: the nodes from the POU's
+            // down to the folder's, the POU's first; null for any other file.
             List<IDictionary<string, object>> MemberFolderNodes(CompareRecord record)
             {
-                var ideXml = record.HasGuid ? "" : IdeText(record.Path);
-                var guid = record.HasGuid ? record.Guid : ideXml.Length > 0 && NativeEntryProblem(ideXml) == null ? NativeMetaValue(ideXml, "Guid") : null;
+                var guid = IdeGuid(record);
                 var lineage = string.IsNullOrWhiteSpace(guid) ? null : Lineage(_work.IdeTree, guid);
                 var at = lineage?.FindLastIndex(node => ProjectModel.HoldsMembers(node.TryGetValue("type", out var type) ? Convert.ToString(type) : null)) ?? -1;
                 if (at < 0 || at == lineage.Count - 1 || !lineage.Skip(at + 1).All(IsFolderNode)
@@ -371,12 +379,15 @@ namespace Cts.Cli
                 if (kept.Count > 0)
                     return Refused(_call, _work.Data, "removed " + record.Path + ": " + string.Join(", ", kept) + " of " + Path.GetFileName(owner) + " still in the folder "
                         + folder + ", which its Folder pragma names; take the pragma out or put the file back");
-                var inner = Below(nodes.Last()).Where(IsFolderNode).ToList();
-                var still = Directory.GetFiles(ViewFile(ParentKey(record.Path)), "*.xml").Select(file => ExportCommand.Relative(_work.View, file))
-                    .Where(file => FolderFileAt(file) && inner.Any(node => GuidKey(Convert.ToString(node["guid"])) == GuidKey(NativeMetaValue(File.ReadAllText(ViewFile(file)), "Guid") ?? ""))).ToList();
+                // The disk's folders inside it lie beside the POU's file, where the POU is now.
+                var stem = Path.ChangeExtension(At(_work.Parsed.Objects, owner).File, null).Replace('\\', '/');
+                var still = Directory.GetFiles(ViewFile(ParentKey(stem)), Path.GetFileName(stem) + ".*.xml").Select(file => MemberFolderAt(ExportCommand.Relative(_work.View, file)))
+                    .Where(other => other != null && string.Equals(other.Owner, owner, StringComparison.OrdinalIgnoreCase) && other.Folder.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase))
+                    .Select(other => other.Path).ToList();
                 if (still.Count > 0)
                     return Refused(_call, _work.Data, "removed " + record.Path + ": the folder " + folder + " of " + Path.GetFileName(owner) + " holds the folders of "
                         + string.Join(", ", still.Select(Path.GetFileName)) + ", which would go with it; remove those files too or put this one back");
+                var inner = Below(nodes.Last()).Where(IsFolderNode).ToList();
                 var gone = new HashSet<string>(_goneFolders.Select(MemberFolderNodes).Where(other => other != null).Select(other => GuidKey(Convert.ToString(other.Last()["guid"]))));
                 var ideOnly = inner.Where(node => !gone.Contains(GuidKey(Convert.ToString(node["guid"])))).Select(node => Convert.ToString(node["name"])).ToList();
                 if (ideOnly.Count > 0 && !_call.Options.Params.ContainsKey("force"))
@@ -673,6 +684,7 @@ namespace Cts.Cli
                 }
                 _work.AddedItems = _work.AddedItems.Where(pair => !consumedAdded.Contains(pair.Item.Key)).ToList();
                 _work.Deleted = _work.Deleted.Where(record => !consumedDeleted.Contains(record)).ToList();
+                _work.DeletedMembers = _work.DeletedMembers.Where(record => !consumedDeleted.Contains(record)).ToList();
             }
 
             // The application *key* is in: the nearest one above it, or the nearest

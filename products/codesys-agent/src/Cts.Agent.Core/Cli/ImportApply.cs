@@ -243,7 +243,9 @@ namespace Cts.Cli
                 var tree = _work.GoneMemberFolders.Count == 0 ? null : _call.Call("project.tree", new Dictionary<string, object>());
                 foreach (var folder in _work.GoneMemberFolders.OrderByDescending(folder => folder.Folder.Count(ch => ch == '/')))
                 {
-                    var held = Below(Lineage(tree, folder.Guid)?.Last() ?? new Dictionary<string, object>()).Where(node => !IsFolderNode(node)).Select(node => Convert.ToString(node["name"])).ToList();
+                    var node = Lineage(tree, folder.Guid)?.Last();
+                    if (node == null) continue;
+                    var held = Below(node).Where(inside => !IsFolderNode(inside)).Select(inside => Convert.ToString(inside["name"])).ToList();
                     if (held.Count == 0) _call.Call("objects.delete", new Dictionary<string, object> { { "guid", folder.Guid } });
                     else _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", folder.Guid }, { "name", folder.Folder }, { "path", folder.Path }, { "error", "it still holds " + string.Join(", ", held) } });
                 }

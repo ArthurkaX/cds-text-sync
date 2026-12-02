@@ -341,10 +341,16 @@ namespace Cts.Agent.Tests
         }
 
         // A folder below a POU holding a graphical member, kept as XML: the disk
-        // deleted both files, so the import deletes the member and the folder,
-        // not refusing for a member the disk does not have.
-        [Fact]
-        public void ImportDeletesAFolderBelowAPouWithTheGraphicalMemberTheDiskDeletedInIt()
+        // deleted the member's file, or both files, so the import deletes the
+        // member and the folder with it, not refusing for a member the disk
+        // does not have, also when the IDE is unchanged since the last export
+        // and compare names no guid for a file the disk deleted.
+        [Theory]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        public void ImportDeletesAFolderBelowAPouWithTheGraphicalMemberTheDiskDeletedInIt(bool withTheFolder, bool ideUnchanged)
         {
             var ide = FixtureIde();
             var toggle = ide.GuidOf("M_Toggle");
@@ -352,11 +358,11 @@ namespace Cts.Agent.Tests
             ide.Move(toggle, ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve")));
             ExportFrom(ide);
             File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.M_Toggle.xml"));
-            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
-            var result = RunOn(ide, "import");
+            if (withTheFolder) File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var result = ideUnchanged ? RunOnUnchanged(ide, "import") : RunOn(ide, "import");
             Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
             Assert.False(ide.Has(toggle));
-            Assert.False(ide.Has(ServiceGuid));
+            Assert.Equal(!withTheFolder, ide.Has(ServiceGuid));
             AssertInStep(ide);
         }
 
@@ -518,6 +524,108 @@ namespace Cts.Agent.Tests
             Assert.False(File.Exists(Path.Combine(ValveDirectory, from)), from);
             Assert.Contains(">Everyone<", File.ReadAllText(Path.Combine(ValveDirectory, to)));
             AssertInStep(ide);
+        }
+
+        // A property in a folder below its POU, its accessors below it: the text
+        // takes the property out and the disk deleted the folder's file, so the
+        // import and its dry run move the property out, its accessors with it,
+        // and delete the folder, with --force as without.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportDeletesAFolderBelowAPouWhosePropertyTheTextTakesOut(bool force)
+        {
+            var ide = FixtureIde();
+            var property = ide.GuidOf("P_Open");
+            ide.Move(property, ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve")));
+            ExportFrom(ide);
+            var text = Path.Combine(ValveDirectory, "FB_Valve.st");
+            File.WriteAllText(text, File.ReadAllText(text).Replace("(* cds-text-sync: Folder=\"Service\" *)\n", ""));
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var flags = force ? new[] { "--force" } : Array.Empty<string>();
+            var dry = RunOn(ide, "import", flags.Append("--dry-run").ToArray());
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var result = RunOn(ide, "import", flags);
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.False(ide.Has(ServiceGuid));
+            Assert.True(ide.Has(property));
+            Assert.True(ide.Has(ide.GuidOf("Get")));
+            AssertInStep(ide);
+        }
+
+        // A POU the disk moved to another directory, the member out of the
+        // folder below it whose file the disk deleted: the import moves the POU,
+        // the member out, and deletes the folder, also when the POU's old
+        // directory is gone.
+        [Fact]
+        public void ImportDeletesTheFolderBelowAPouTheDiskMovedToAnotherDirectory()
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            var toggle = ide.GuidOf("M_Toggle");
+            ide.Move(valve, ide.AddFolder("Sub", "f0000000-0000-0000-0000-0000000000b1", ide.GuidOf("Application")));
+            ide.Move(toggle, ide.AddFolder("Service", ServiceGuid, valve));
+            ExportFrom(ide);
+            var sub = Path.Combine(ValveDirectory, "Sub");
+            File.WriteAllText(Path.Combine(ValveDirectory, "FB_Valve.st"), File.ReadAllText(Path.Combine(sub, "FB_Valve.st")).Replace("(* cds-text-sync: Folder=\"Service\" *)\n", ""));
+            Directory.Delete(sub, true);
+            var dry = RunOn(ide, "import", "--dry-run");
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.False(ide.Has(ServiceGuid));
+            Assert.True(ide.Has(toggle));
+            AssertInStep(ide);
+        }
+
+        // A POU the disk moved to another directory with the file of the inner
+        // folder below it, the outer folder's file deleted: the inner folder
+        // would go with the outer, so the import and its dry run refuse, naming
+        // the file the disk keeps, with --force as without.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportRefusesToDeleteAFolderBelowAPouTheDiskMovedWithTheInnerFoldersFile(bool force)
+        {
+            var ide = FixtureIde();
+            var service = ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve"));
+            const string oldGuid = "f0000000-0000-0000-0000-000000000002";
+            ide.AddFolder("Old", oldGuid, service);
+            ExportFrom(ide);
+            var other = Directory.CreateDirectory(Path.Combine(ValveDirectory, "Other")).FullName;
+            foreach (var name in new[] { "FB_Valve.st", "FB_Valve.Service.Old.xml" }) File.Move(Path.Combine(ValveDirectory, name), Path.Combine(other, name));
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var flags = force ? new[] { "--force" } : Array.Empty<string>();
+            var dry = RunOn(ide, "import", flags.Append("--dry-run").ToArray());
+            Assert.True(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var failure = Assert.Throws<CliFailure>(() => RunOn(ide, "import", flags));
+            Assert.Equal(dry["refused"], failure.Message);
+            Assert.Contains("FB_Valve.Service.Old.xml", failure.Message);
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+            Assert.True(ide.Has(oldGuid));
+        }
+
+        // The disk deleted the file of a folder below a POU and brings a new
+        // folder inside it (FB_Valve.Service.Old.xml): deleting the outer folder
+        // would take the new one along, so the import and its dry run refuse,
+        // naming its file, before anything changes.
+        [Fact]
+        public void ImportRefusesToDeleteAFolderBelowAPouTheDiskAddsAFolderInto()
+        {
+            var ide = FixtureIde();
+            ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve"));
+            ExportFrom(ide);
+            var branch = FixtureIde();
+            branch.AddFolder("Old", "f0000000-0000-0000-0000-000000000002", branch.AddFolder("Service", ServiceGuid, branch.GuidOf("FB_Valve")));
+            CheckOut(branch);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var dry = RunOn(ide, "import", "--dry-run");
+            Assert.True(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var failure = Assert.Throws<CliFailure>(() => RunOn(ide, "import"));
+            Assert.Equal(dry["refused"], failure.Message);
+            Assert.Contains("FB_Valve.Service.Old.xml", failure.Message);
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+            Assert.True(ide.Has(ServiceGuid));
         }
 
         string ValveDirectory => Path.Combine(ViewFolder.Of(_root), "PLC_Stabur", "Plc Logic", "Application");

@@ -422,9 +422,10 @@ namespace Cts.Cli
         static bool IsFolderNode(IDictionary<string, object> node) =>
             string.Equals(node.TryGetValue("type", out var type) ? Convert.ToString(type) : null, ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase);
 
-        // The nodes below one of the IDE's tree, all the way down.
+        // The nodes in a folder of the IDE's tree, down through the folders in
+        // it: what is below a member (a property's accessors) goes with it.
         static IEnumerable<IDictionary<string, object>> Below(IDictionary<string, object> node) =>
-            Items(node.TryGetValue("children", out var raw) ? raw : null).SelectMany(child => new[] { child }.Concat(Below(child)));
+            Items(node.TryGetValue("children", out var raw) ? raw : null).SelectMany(child => new[] { child }.Concat(IsFolderNode(child) ? Below(child) : Enumerable.Empty<IDictionary<string, object>>()));
 
         static List<IDictionary<string, object>> Items(object raw) => (raw as System.Collections.IEnumerable)?.OfType<IDictionary<string, object>>().ToList() ?? new List<IDictionary<string, object>>();
 
