@@ -73,6 +73,20 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void Each_inner_instance_of_two_instances_of_a_block_reaches_what_it_was_given()
+        {
+            var line = ("FB_Line.st", "FUNCTION_BLOCK FB_Line\nVAR\n    fbFill : FB_Fill;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
+            const string two = "    lineA : FB_Line;\n    lineB : FB_Line;\n";
+            const string fast = "lineA.fbFill(aBuf := GVL.aBuf);\nlineB.fbFill(aBuf := GVL.aOther);\nGVL.aOther[0] := 1;\n";
+            Assert.Empty(Find(Files(two, fast, "Fast.lineA.fbFill.Clear();\n", line)));
+            Assert.StartsWith("'GVL.aOther' is written by 2 tasks", Assert.Single(Find(Files(two, fast, "Fast.lineB.fbFill.Clear();\n", line))));
+            Assert.StartsWith("'GVL.aBuf' is written by 2 tasks", Assert.Single(Find(Files(two, fast.Replace("GVL.aOther[0] := 1;", "GVL.aBuf[0] := 1;"), "Fast.lineA.fbFill.Clear();\n", line))));
+            // Given by the block's own code, every instance's inner one has it.
+            var own = ("FB_Line.st", line.Item2.Replace("// --- implementation ---\n", "// --- implementation ---\nfbFill(aBuf := GVL.aBuf);\n"));
+            Assert.StartsWith("'GVL.aBuf' is written by 2 tasks", Assert.Single(Find(Files(two, "lineA();\nlineB();\nGVL.aBuf[0] := 1;\n", "Fast.lineB.fbFill.Clear();\n", own))));
+        }
+
+        [Fact]
         public void A_block_that_hands_its_var_in_out_to_an_inner_instance_reaches_it_through_the_inner_method()
         {
             const string line = "FUNCTION_BLOCK FB_Line\nVAR_IN_OUT\n    ioBuf : ARRAY[0..9] OF INT;\nEND_VAR\nVAR\n    fbFill : FB_Fill;\nEND_VAR\n// --- implementation ---\nfbFill(aBuf := ioBuf);\nEND_FUNCTION_BLOCK\n\n"

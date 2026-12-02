@@ -25,7 +25,10 @@ callee never names is not touched. A block's method or action called
 through an instance (`Fast.fbFill.Clear()`) writes what the instance's
 `VAR_IN_OUT` was given (`fbFill(aBuf := GVL.aBuf)`) in the task that calls
 the method; one the block's own code calls, in the task that calls the
-instance. A property read (`fb.P`) runs its `GET` and one assigned (`fb.P
+instance. Each instance has its own: `Fast.lineA.fbFill.Clear()` writes
+what `lineA.fbFill` was given, not what `lineB.fbFill` was, while
+`fbFill.Clear()` in the code of `FB_Line` runs for any instance of it and
+writes what each one's `fbFill` was given. A property read (`fb.P`) runs its `GET` and one assigned (`fb.P
 := 5`) its `SET`, in the task of the code that uses it, the same way
 (`PROG.P`, `THIS^.fbAxis.P`, `SUPER^.P`, a bare `P` in its block or
 program); assigning it writes nothing of the instance itself. A

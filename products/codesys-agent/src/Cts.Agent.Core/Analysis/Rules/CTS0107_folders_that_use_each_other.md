@@ -26,7 +26,9 @@ from it, so its own few uses of a folder are not what ties the two.
 
 There is one finding per object on the few side, a block with its methods
 and actions, at its first reference, naming each of its references and the
-move that cuts them.
+move that cuts them. A property is named as the property
+(`uses the property 'PRG_Main.P_Speed'`), whether it is read, written or both;
+its Get and its Set still count as two references.
 
 ## Why it is dangerous
 

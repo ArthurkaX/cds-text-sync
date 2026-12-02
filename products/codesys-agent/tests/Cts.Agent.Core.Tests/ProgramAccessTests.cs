@@ -171,6 +171,17 @@ namespace Cts.Agent.Tests
             var files = Files("    stLine : ST_Line;\n", "stLine.fbFill(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n", "Fast.stLine.fbFill.Clear();\n", st, ("FB_Fill.st", Fill));
             Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find("CTS0102", files)));
         }
+
+        [Fact]
+        public void A_variable_of_an_inner_instance_is_the_one_of_the_instance_named()
+        {
+            var blocks = ("FB_Line.st", "FUNCTION_BLOCK FB_Line\nVAR\n    fbFill : FB_Count;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
+            var count = ("FB_Count.st", "FUNCTION_BLOCK FB_Count\nVAR\n    n : INT;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n");
+            const string two = "    lineA : FB_Line;\n    lineB : FB_Line;\n";
+            Assert.Empty(Find("CTS0102", Files(two, "lineA.fbFill.n := 1;\n", "Fast.lineB.fbFill.n := 2;\n", blocks, count)));
+            Assert.Equal("Fast.lineA", Name(Assert.Single(Find("CTS0102", Files(two, "lineA.fbFill.n := 1;\n", "Fast.lineA.fbFill.n := 2;\n", blocks, count)))));
+        }
+
         [Fact]
         public void A_method_variable_hides_the_program_instance_of_its_name()
         {

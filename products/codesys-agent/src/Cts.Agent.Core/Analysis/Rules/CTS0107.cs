@@ -47,7 +47,7 @@ namespace Cts.Analysis.Rules
         }
 
         // The move that unties the loop, what else it unties, and
-        // for a global, a program's variable or a call, the input that
+        // for a global, a program's variable, a property or a call, the input that
         // can bring what it gives instead.
         static string Advice(ProjectStructure structure, FolderLoop loop, Unit holder)
         {
@@ -60,7 +60,8 @@ namespace Cts.Analysis.Rules
             var caller = structure.References().Any(reference => reference.Target == holder && reference.Kind == FolderReference.Call && structure.Folder(reference.From) == loop.Many);
             var input = holder.Kind == Analysis.Kinds.Program || part.Any(reference => reference.Kind == FolderReference.Type) ? null
                 : (caller ? many + ", which calls it, hands in " : "its caller hands in ")
-                    + TaskAccess.List(part.Select(reference => reference.Kind == FolderReference.Call ? "what '" + reference.Name + "' gives" : "'" + reference.Name + "'").Distinct(StringComparer.Ordinal))
+                    + TaskAccess.List(part.Select(reference => Property(reference) is string property ? "'" + property + "'"
+                        : reference.Kind == FolderReference.Call ? "what '" + reference.Name + "' gives" : "'" + reference.Name + "'").Distinct(StringComparer.Ordinal))
                     + " through an input or a VAR_IN_OUT";
             if (move == null)
                 return "no one move of '" + holder.Display() + "' or of what it uses unties them" + (input == null ? "" : "; " + input);
@@ -82,8 +83,15 @@ namespace Cts.Analysis.Rules
             return text + (input == null ? "" : ", or " + input);
         }
 
+        // A property's name where the reference is a call of its Get or Set:
+        // the code uses the property, it calls no accessor by name.
+        static string Property(FolderReference reference) =>
+            reference.Kind == FolderReference.Call && (reference.To.Kind == Analysis.Kinds.PropertyGet || reference.To.Kind == Analysis.Kinds.PropertySet)
+                ? reference.Name.Substring(0, reference.Name.LastIndexOf('.')) : null;
+
         static string What(FolderReference reference) =>
-            reference.Kind == FolderReference.Call ? "calls '" + reference.Name + "'"
+            Property(reference) is string property ? "uses the property '" + property + "'"
+            : reference.Kind == FolderReference.Call ? "calls '" + reference.Name + "'"
             : reference.Kind == FolderReference.Global ? "uses the global '" + reference.Name + "'"
             : reference.Kind == FolderReference.Variable ? "uses the program variable '" + reference.Name + "'"
             : "uses the type '" + reference.Name + "'";

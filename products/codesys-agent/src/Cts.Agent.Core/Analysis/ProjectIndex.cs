@@ -307,10 +307,15 @@ namespace Cts.Analysis
             back = walking.Count;
             var found = new List<Tuple<Unit, NamedPath, Use>>();
             var instance = Instance(unit, call.Instance);
-            if (instance == null) return found;
+            if (instance.Count == 0) return found;
             foreach (var parameter in _snapshot.InstanceOwner(call.Member).VarBlocks.Where(block => block.Scope == "VAR_IN_OUT").SelectMany(block => block.Members).Where(member => member.Name.Length > 0))
             {
-                if (!Bindings.TryGetValue(instance + "\n" + ExecutionGraph.Key(parameter.Name), out var given)) continue;
+                // What this instance was given, also by the code of a block
+                // on its path; a call in a block's code reaches what that
+                // inner instance of every instance of the block was given.
+                var given = instance.SelectMany((key, at) => Bindings.TryGetValue(key + "\n" + ExecutionGraph.Key(parameter.Name), out var each)
+                    ? each.Where(binding => at == 0 || binding.Item3 == key) : Enumerable.Empty<Tuple<Unit, NamedPath, string>>()).ToList();
+                if (given.Count == 0) continue;
                 // A method's own variable of that name hides the block's from
                 // it, not from the methods it calls on its instance.
                 bool Hides(Unit code) => code.Members().Any(member => member.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase));
@@ -329,31 +334,36 @@ namespace Cts.Analysis
         }
 
         // Each call of a block instance that gives a VAR_IN_OUT a variable,
-        // by the instance and the parameter: the code and the variable's path.
-        Dictionary<string, List<Tuple<Unit, NamedPath>>> Bindings => _bindings ?? (_bindings = Bind());
-        Dictionary<string, List<Tuple<Unit, NamedPath>>> _bindings;
+        // by each key of the instance and the parameter: the code, the
+        // variable's path and the instance's first key.
+        Dictionary<string, List<Tuple<Unit, NamedPath, string>>> Bindings => _bindings ?? (_bindings = Bind());
+        Dictionary<string, List<Tuple<Unit, NamedPath, string>>> _bindings;
 
-        Dictionary<string, List<Tuple<Unit, NamedPath>>> Bind()
+        Dictionary<string, List<Tuple<Unit, NamedPath, string>>> Bind()
         {
-            var bindings = new Dictionary<string, List<Tuple<Unit, NamedPath>>>(StringComparer.Ordinal);
+            var bindings = new Dictionary<string, List<Tuple<Unit, NamedPath, string>>>(StringComparer.Ordinal);
             foreach (var unit in _snapshot.Units.Where(unit => Kinds.IsCallable(unit.Kind) && !unit.Body.IsEmpty))
                 foreach (var argument in _graph.InOut(unit).Where(argument => argument.Callee.Kind == Kinds.FunctionBlock))
                 {
                     var instance = Instance(unit, argument.Instance);
                     var path = Paths(unit.Body.Text).FirstOrDefault(each => each.Start == argument.Start && each.Selectors == argument.End);
-                    if (instance == null || path == null) continue;
-                    var key = instance + "\n" + ExecutionGraph.Key(argument.Parameter);
-                    if (!bindings.TryGetValue(key, out var list)) bindings[key] = list = new List<Tuple<Unit, NamedPath>>();
-                    list.Add(Tuple.Create(unit, path));
+                    if (instance.Count == 0 || path == null) continue;
+                    foreach (var key in instance.Select(each => each + "\n" + ExecutionGraph.Key(argument.Parameter)))
+                    {
+                        if (!bindings.TryGetValue(key, out var list)) bindings[key] = list = new List<Tuple<Unit, NamedPath, string>>();
+                        list.Add(Tuple.Create(unit, path, instance[0]));
+                    }
                 }
             return bindings;
         }
 
-        // The instance a path names, as the program, block, structure or
-        // GVL that declares its last part and that part: "prg_main.fbaxis",
-        // and "fb_line.fbfill" for the one in every FB_Line; null when the
-        // path names no variable of the project.
-        string Instance(Unit unit, string path)
+        // The instance a path names, as keys: first its whole path from the
+        // program, GVL or code that declares its first part
+        // ("prg_main.linea.fbfill"), then from each block or structure on
+        // the way ("fb_line.fbfill"), as the code of that block names the
+        // one of whichever instance runs it; none when the path names no
+        // variable of the project.
+        List<string> Instance(Unit unit, string path)
         {
             var parts = path.Split('.');
             bool Named(VarMember each, int at) => each.Name.Equals(parts[at], StringComparison.OrdinalIgnoreCase);
@@ -380,12 +390,16 @@ namespace Cts.Analysis
                 member = global?.Item2;
             }
             var found = member == null ? null : Tuple.Create(member.Name, member.Type);
+            var holders = new List<Unit> { holder };
+            var names = new List<string> { found?.Item1 };
             for (; found != null && next < parts.Length; next++)
             {
                 holder = _snapshot.ByName(Snapshot.LastSegment(found.Item2.Trim())).FirstOrDefault(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Struct);
                 found = holder == null ? null : Snapshot.Fields(holder).FirstOrDefault(each => each.Item1.Equals(parts[next], StringComparison.OrdinalIgnoreCase));
+                holders.Add(holder);
+                names.Add(found?.Item1);
             }
-            return found == null ? null : ExecutionGraph.Key(holder.QualifiedName + "." + found.Item1);
+            return found == null ? new List<string>() : holders.Select((each, at) => ExecutionGraph.Key(each.QualifiedName + "." + string.Join(".", names.Skip(at)))).ToList();
         }
 
         // A variable path in implementation text: its names, where it

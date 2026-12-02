@@ -100,6 +100,23 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void A_property_used_from_another_folder_is_named_as_the_property()
+        {
+            var messages = Find(new Dictionary<string, string>
+            {
+                ["Main/PRG_Main.st"] = "PROGRAM PRG_Main\nVAR\n    nSpeed, n : INT;\nEND_VAR\n// --- implementation ---\nn := F_Speed(1) + F_Limit(2);\nEND_PROGRAM\n\n"
+                    + "PROPERTY P_Speed : INT\nGET\n// --- implementation ---\nP_Speed := nSpeed;\nEND_GET\nSET\n// --- implementation ---\nnSpeed := P_Speed;\nEND_SET\nEND_PROPERTY\n",
+                ["Common/F_Speed.st"] = Function("F_Speed", "PRG_Main.P_Speed := n;\nF_Speed := PRG_Main.P_Speed;"),
+                ["Common/F_Limit.st"] = Function("F_Limit", "F_Limit := n;"),
+            }, "PRG_Main");
+            Assert.Equal(new[]
+            {
+                "folder 'Common' uses 'Main' in 2 places (uses the property 'PRG_Main.P_Speed'), while 'Main' uses 'Common' in 2 places: the two folders depend on each other; "
+                    + "move 'F_Speed' into 'Main', or 'Main', which calls it, hands in 'PRG_Main.P_Speed' through an input or a VAR_IN_OUT",
+            }, messages);
+        }
+
+        [Fact]
         public void A_program_a_task_runs_is_where_uses_start_and_ties_nothing_by_its_own_few()
         {
             var messages = Find(new Dictionary<string, string>
