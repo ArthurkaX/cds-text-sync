@@ -110,7 +110,7 @@ An `.st` or `.csv` is edited as text; an `.xml` goes back whole and is merged el
 
 `Name` is the object's name as a file name Windows and Git for Windows take: `< > : " / \ | ? *` and control characters become `_`, blanks and dots at its ends go, and a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, `CONIN$`, `CONOUT$`) gets a `_` after it: a serial interface `COM1` is `COM1_.xml`. The object keeps its own name.
 
-Minimal Structured Text files use the same closing lines as export. Replace the example names and add declarations or statements as needed:
+Minimal Structured Text files use the same closing lines as export. Replace the example names and add declarations or statements as needed. The `// --- implementation ---` line starts a body: without it the body is empty, and code after the declaration without it, or a line like it that is not exactly it, makes the file not importable:
 
 ```st
 PROGRAM PRG_Example

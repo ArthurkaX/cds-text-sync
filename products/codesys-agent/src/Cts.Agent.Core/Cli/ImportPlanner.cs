@@ -65,12 +65,13 @@ namespace Cts.Cli
                 if (_work.Conflicts.Count > 0) { _work.Data["conflicts"] = _work.Conflicts; _work.Data["conflict_next"] = ConflictNext(_call); }
                 if (_work.IdeOlderLeft.Count > 0) _work.Data["ide_older"] = _work.IdeOlderLeft.Select(record => record.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 _work.Data["created_objects"] = Creates();
-                if (Force) Forced();
+                // Without a sync base too: --force deletes the objects kept as XML only the IDE has.
+                if (_call.Options.Params.ContainsKey("force")) Forced();
                 else
                 {
                     // What an emptied folder deletes in the IDE, which no row of the plan names as deleted.
                     var shown = new HashSet<string>(_work.FolderRecords.Where(record => record.Category == "deleted").Select(record => FolderKey(record.Path)), StringComparer.OrdinalIgnoreCase);
-                    var deletes = _work.ForcedDeletedNames.Concat(_work.FolderDeletes.Where(key => !shown.Contains(key)).Select(key => key + "/")).ToList();
+                    var deletes = _work.FolderDeletes.Where(key => !shown.Contains(key)).Select(key => key + "/").ToList();
                     if (deletes.Count > 0) _work.Data["would_delete"] = deletes;
                 }
                 // A renamed object counts its members, which it takes along.

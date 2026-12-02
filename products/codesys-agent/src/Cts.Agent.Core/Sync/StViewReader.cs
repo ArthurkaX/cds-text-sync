@@ -121,7 +121,10 @@ namespace Cts.Sync
             try
             {
                 var text = StText.Lf(new UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF'));
-                Parse(relative, text, result.Objects);
+                // A file is read whole or not at all: an error in a member leaves out its POU too.
+                var objects = new List<StViewObject>();
+                Parse(relative, text, objects);
+                foreach (var item in objects) result.Objects.Add(item);
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is DecoderFallbackException || error is FormatException || error is ArgumentException)
             {
@@ -258,6 +261,7 @@ namespace Cts.Sync
             else
             {
                 var decEnd = marker >= 0 ? marker - 1 : last;
+                if (marker < 0 && Bodied.Contains(kind)) CheckNoBody(source, first, decEnd);
                 decl = Text(lines, first, decEnd, out dl);
                 settings = StPragma.Parse(decl.Split('\n').FirstOrDefault(), out typeGuid, out folder);
                 if (decl.Length > 0)
@@ -272,6 +276,38 @@ namespace Cts.Sync
             }
             if (kind == "ACTION") settings = StPragma.Parse(decl.Split('\n').FirstOrDefault(), out typeGuid, out folder);
             return new StViewObject { File = file, Path = path, Kind = kind, Declaration = decl, Implementation = impl, DeclarationLine = dl, ImplementationLine = il, TypeGuid = typeGuid, Settings = settings, Folder = folder };
+        }
+
+        // The kinds whose text has a body after the implementation marker.
+        static readonly HashSet<string> Bodied = new HashSet<string>(StringComparer.Ordinal) { "PROGRAM", "FUNCTION_BLOCK", "FUNCTION", "METHOD", "GET", "SET" };
+        static readonly Regex NearMarker = new Regex(@"//\s*-+\s*implement", RegexOptions.IgnoreCase);
+
+        // A block without the marker has an empty body, which the import gives
+        // the IDE: code after its declaration (past its last END_VAR, else its
+        // header) or a line that reads like the marker and is not it is a body
+        // whose marker is missing or misspelled, which would go into the
+        // declaration while the IDE's body is emptied.
+        static void CheckNoBody(StLines source, int first, int last)
+        {
+            var code = source.Code;
+            if (last < first) return;
+            // A property's accessor in its block has no header line, its GET the line before: all of it is past the declaration.
+            var start = Array.FindLastIndex(code, last, last - first + 1, line => Regex.IsMatch(line, @"\bEND_VAR\b", RegexOptions.IgnoreCase));
+            if (start < 0) start = Array.FindIndex(code, first, last - first + 1, line => Regex.IsMatch(line, @"^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|METHOD|GET|SET)\b", RegexOptions.IgnoreCase));
+            var header = start >= 0 && !Regex.IsMatch(code[start], @"\bEND_VAR\b", RegexOptions.IgnoreCase);
+            for (var i = Math.Max(start, first - 1) + 1; i <= last; i++)
+            {
+                var line = code[i].Trim();
+                // A header without VAR blocks may go on over lines: EXTENDS, IMPLEMENTS, its type, a list it continues.
+                if (header && line.Length > 0 && (Regex.IsMatch(line, @"^(?:EXTENDS|IMPLEMENTS)\b|^[:,]", RegexOptions.IgnoreCase) || code[i - 1].TrimEnd().EndsWith(","))) continue;
+                header &= line.Length == 0;
+                if (line.Length > 0 && !line.StartsWith("{") && !Regex.IsMatch(line, @"^END_(?:" + string.Join("|", StPragma.EndKeywords) + @")\b", RegexOptions.IgnoreCase))
+                    throw new FormatException("line " + (i + 1) + ": code after the declaration with no " + StPragma.ImplementationMarker
+                        + " line before it: that line, which starts the body, is missing or misspelled (without it and without code the body is empty)");
+                if (NearMarker.IsMatch(source.Raw[i]))
+                    throw new FormatException("line " + (i + 1) + ": this is not the " + StPragma.ImplementationMarker
+                        + " line that starts the body: write that line exactly so, or delete this one for an empty body");
+            }
         }
 
         static string Text(string[] lines, int first, int last, out int? line)
