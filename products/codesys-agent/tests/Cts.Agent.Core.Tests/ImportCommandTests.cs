@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Cts.Agent.Tests
 {
-    public sealed class ImportCommandTests : IDisposable
+    public sealed partial class ImportCommandTests : IDisposable
     {
         static readonly string Fixture = Path.Combine(AppContext.BaseDirectory, "Golden", "ExportFixture");
         readonly string _root = Path.Combine(Path.GetTempPath(), "cts-import-" + Guid.NewGuid().ToString("N"));
@@ -2626,49 +2626,6 @@ namespace Cts.Agent.Tests
             Assert.Contains("Application/FB_Valve.Service.Old.xml", baseFiles);
         }
 
-        // A branch whose member went into folders below its POU brings both the
-        // pragma and each folder's file (FB_Valve.Service.Old.xml).  The import
-        // makes each folder the IDE lacks once, below its parent, with the guid
-        // its file names; the disk keeps the branch's files, the base takes those
-        // of the folders made, and neither gains a Name/.cds-object.xml.
-        [Theory]
-        [InlineData("Service members", false)]
-        [InlineData("Service/Old", false)]
-        [InlineData("Service/Old", true)]
-        public void ImportMakesTheFoldersBelowAPouABranchBringsOnceAndKeepsTheirFiles(string folder, bool ideHasTheOuter)
-        {
-            var view = ViewFolder.Of(_root);
-            var directory = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application");
-            var valve = Path.Combine(directory, "FB_Valve.st");
-            File.WriteAllText(valve, File.ReadAllText(valve)
-                .Replace("METHOD M_Toggle : BOOL", "(* cds-text-sync: Folder=\"" + folder + "\" *)\nMETHOD M_Toggle : BOOL")
-                .Replace("M_Toggle := xOpen;", "M_Toggle := xOpen; // disk edit"));
-            var toggle = StViewReader.Read(view).Objects.Single(item => item.Path.Last() == "M_Toggle");
-            var tree = ViewTree(view);
-            var valveGuid = GuidOf(tree, "FB_Valve");
-            var names = folder.Split('/');
-            var folders = names.Select((name, index) => (name, guid: "f0000000-0000-0000-0000-00000000000" + (index + 1))).ToArray();
-            var entries = folders.Select((level, index) => FolderEntry(view, level.guid, level.name, index == 0 ? valveGuid : folders[index - 1].guid)).ToArray();
-            var files = folders.Select((level, index) => "FB_Valve." + string.Join(".", names.Take(index + 1)) + ".xml").ToArray();
-            for (var index = 0; index < files.Length; index++) File.WriteAllText(Path.Combine(directory, files[index]), entries[index]);
-            if (ideHasTheOuter) AddFolder(tree, valveGuid, names[0], folders[0].guid);
-            var calls = new List<string>();
-            var result = ImportMemberFolders(tree, toggle, calls, folders, entries);
-            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
-            Assert.DoesNotContain(calls, call => call.StartsWith("objects.import ", StringComparison.Ordinal));
-            for (var index = 0; index < folders.Length; index++)
-                Assert.Equal(index == 0 && ideHasTheOuter ? 0 : 1, calls.Count(call => IsFolderCreation(call, folders[index].name)
-                    && call.Contains(" guid=" + folders[index].guid, StringComparison.Ordinal)
-                    && call.Contains(" parent_guid=" + (index == 0 ? valveGuid : folders[index - 1].guid), StringComparison.Ordinal)));
-            Assert.Equal(folders.Length - (ideHasTheOuter ? 1 : 0), calls.Count(call => IsFolderCreation(call)));
-            Assert.Single(calls, call => call.StartsWith("objects.move ", StringComparison.Ordinal) && call.Contains(" parent_guid=" + folders.Last().guid, StringComparison.Ordinal));
-            Assert.All(files, file => Assert.True(File.Exists(Path.Combine(directory, file)), file));
-            Assert.False(Directory.Exists(Path.Combine(directory, "FB_Valve")), "no FB_Valve directory");
-            var baseFiles = GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base");
-            Assert.All(files.Skip(ideHasTheOuter ? 1 : 0), file => Assert.Contains("Application/" + file, baseFiles));
-            Assert.DoesNotContain("Application/FB_Valve/", baseFiles);
-        }
-
         // A new POU a branch brings with a member in a folder below it and that
         // folder's file: the folder is made below the POU once the POU is,
         // with its file's guid, not as a folder named FB_New.Service beside it.
@@ -2749,8 +2706,9 @@ namespace Cts.Agent.Tests
             }));
         }
 
-        // A folder's file: the Application container's own, with the guid, name,
-        // parent and type of a folder.
+        // A folder's file: the Application container's own, with the guid, name
+        // and type of a folder, below *parent* in the structured view only, as
+        // CODESYS keeps a folder: its object has no parent.
         static string FolderEntry(string view, string guid, string name, string parent)
         {
             var container = Directory.GetFiles(view, ".cds-object.xml", SearchOption.AllDirectories)
@@ -2758,7 +2716,9 @@ namespace Cts.Agent.Tests
             return File.ReadAllText(container)
                 .Replace("32d92914-bcb4-4227-b529-32fd90910eca", guid)
                 .Replace("<Single Name=\"ParentGuid\" Type=\"System.Guid\">1e5b3f5c-f0ee-4e98-9930-973ef33b8914</Single>",
-                    "<Single Name=\"ParentGuid\" Type=\"System.Guid\">" + parent + "</Single>")
+                    "<Single Name=\"ParentGuid\" Type=\"System.Guid\">" + Guid.Empty + "</Single>")
+                .Replace("<Single Name=\"ParentSVNodeGuid\" Type=\"System.Guid\">1e5b3f5c-f0ee-4e98-9930-973ef33b8914</Single>",
+                    "<Single Name=\"ParentSVNodeGuid\" Type=\"System.Guid\">" + parent + "</Single>")
                 .Replace("<Single Name=\"Name\" Type=\"string\">Application</Single>", "<Single Name=\"Name\" Type=\"string\">" + name + "</Single>")
                 .Replace("639b491f-5557-464c-af91-1471bac9f549", ObjectKinds.FolderType);
         }

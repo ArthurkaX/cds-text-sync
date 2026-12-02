@@ -17,8 +17,10 @@ namespace Cts.Cli
             List<IDictionary<string, object>> _readBack, _nativeApplyMisses;
             List<NativeWrite> _nativeWrites;
             List<string> _settings, _updatedFieldObjects;
-            // The folders below a POU a member's pragma made, each with its Owner.Folder.xml.
+            // The folders below a POU a member's pragma or a folder's file names, each with its
+            // Owner.Folder.xml; the names and files of those this import made.
             readonly List<IdeFile> _memberFolders = new List<IdeFile>();
+            readonly List<(string Name, string Path)> _madeMemberFolders = new List<(string Name, string Path)>();
 
             internal ImportApply(CliCall call, ImportWork work)
             {
@@ -206,9 +208,15 @@ namespace Cts.Cli
                     }
                     CreateWithText(item, "new object");
                 }
+                // A folder the IDE has keeps its guid, which its file on disk takes.
                 foreach (var folder in _work.MemberFolders)
-                    if (MemberFolder(folder.Owner, folder.Folder) == null)
+                {
+                    var guid = MemberFolder(folder.Owner, folder.Folder);
+                    if (guid == null)
                         _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", "" }, { "name", folder.Folder }, { "path", folder.Path }, { "error", "its POU " + folder.Owner + " is not in the project" } });
+                    else if (!_memberFolders.Any(item => string.Equals(item.Path, folder.Path, StringComparison.OrdinalIgnoreCase)))
+                        _memberFolders.Add(new IdeFile { Guid = guid, Path = folder.Path });
+                }
                 foreach (var pair in _work.Writes) WriteText(_call, pair.Guid, pair.Item);
                 // The pragma's settings the IDE does not have yet, a removed one
                 // back to its default.
@@ -268,6 +276,7 @@ namespace Cts.Cli
                         if (own != null) parameters["guid"] = own;
                         target = Convert.ToString(_call.Call("objects.create", parameters)["guid"]);
                         _memberFolders.Add(new IdeFile { Guid = target, Path = file });
+                        _madeMemberFolders.Add((name, file));
                     }
                     below = found;
                 }
@@ -652,20 +661,22 @@ namespace Cts.Cli
                         + string.Join(", ", _work.Conflicts.Select(item => item["name"]))
                         + ". " + ConflictNext(_call) + (_work.ToolNote == null ? "" : " " + _work.ToolNote + ".");
                 }
-                output["created_native_objects"] = _work.CreatedFolders.Select(Path.GetFileName).Concat(_nativeWrites.Where(item => item.Created).Select(item => item.Name)).ToList();
+                output["created_native_objects"] = _work.CreatedFolders.Select(Path.GetFileName).Concat(_madeMemberFolders.Select(folder => folder.Name))
+                    .Concat(_nativeWrites.Where(item => item.Created).Select(item => item.Name)).ToList();
                 output["updated_native_objects"] = _nativeWrites.Where(item => !item.Created).Select(item => item.Name).ToList();
                 output["updated_field_objects"] = _updatedFieldObjects;
                 output["updated_settings"] = _updatedSettings;
                 output["deleted_objects"] = _work.Deleted.Select(item => item.Name).Concat(_work.NativeDeletes.Select(item => item.Name)).Concat(_work.ForcedDeletedNames).Concat(_work.FolderDeletes.Select(Path.GetFileName)).ToList();
                 var createdObjects = output["created_objects"] as IList<object>;
                 if (createdObjects != null)
-                    createdObjects = createdObjects.Concat(_nativeWrites.Where(item => item.Created).Select(item => (object)new Dictionary<string, object>
+                    createdObjects = createdObjects.Concat(_madeMemberFolders.Select(folder => (object)new Dictionary<string, object> { { "name", folder.Name }, { "path", folder.Path } }))
+                        .Concat(_nativeWrites.Where(item => item.Created).Select(item => (object)new Dictionary<string, object>
                         { { "name", item.Name }, { "path", item.Path } })).ToList();
                 if (createdObjects != null) output["created_objects"] = createdObjects;
                 if (_work.Conflicts.Count == 0 && unappliedGuids.Count == 0 && !output.ContainsKey("ide_left") && !_work.Settling) ProjectSource.Mark(_call, _work.Folder, _work.View, output);
                 if (_call.Options.Params.ContainsKey("save") && _readBack.Count == 0 && _work.Conflicts.Count == 0
                     && (_work.Writes.Count > 0 || _work.Deleted.Count > 0 || _work.ForcedDeletes.Count > 0 || _work.FolderDeletes.Count > 0 || _work.Renames.Count > 0 || _settings.Count > 0
-                        || _nativeWrites.Count > 0 || _work.NativeDeletes.Count > 0 || _work.CreatedFolders.Count > 0 || _updatedFieldObjects.Count > 0
+                        || _nativeWrites.Count > 0 || _work.NativeDeletes.Count > 0 || _work.CreatedFolders.Count > 0 || _madeMemberFolders.Count > 0 || _updatedFieldObjects.Count > 0
                         || _updatedSettings.Count > 0))
                 {
                     try { _call.Call("project.save", new Dictionary<string, object>()); output["saved"] = true; }

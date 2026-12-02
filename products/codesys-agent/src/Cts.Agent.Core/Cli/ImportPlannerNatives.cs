@@ -257,11 +257,15 @@ namespace Cts.Cli
 
             // The IDE path of the object a native file holds: a member of a POU
             // kept as XML lies beside it as Owner.Member.xml, the object
-            // Owner/Member, which the IDE has or whose owner it has.
+            // Owner/Member, which the IDE has or whose owner it has.  A folder is
+            // no member, and one below a POU is planned apart: a folder's file
+            // here is of a folder in the file's directory, whatever its name
+            // starts with.
             string NativeKey(string path)
             {
                 if (path.EndsWith("/.cds-object.xml", StringComparison.OrdinalIgnoreCase)) return FolderKey(path);
                 var key = Path.ChangeExtension(path, null).Replace('\\', '/');
+                if (File.Exists(ViewFile(path)) && FolderFileAt(path)) return key;
                 var directory = ParentKey(key);
                 var dotted = (directory.Length == 0 ? "" : directory + "/") + Path.GetFileName(key).Replace('.', '/');
                 return _work.IdeByPath.ContainsKey(key) || dotted == key || !_work.IdeByPath.ContainsKey(dotted) && !_work.IdeByPath.ContainsKey(ParentKey(dotted)) ? key : dotted;

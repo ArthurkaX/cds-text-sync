@@ -1,0 +1,409 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Xml.Linq;
+using Cts.Cli;
+using Cts.Sync;
+using Xunit;
+
+namespace Cts.Agent.Tests
+{
+    // Folders below a POU (a method in a folder inside its function block),
+    // against an IDE whose tree and export are one project, as CODESYS's are.
+    public sealed partial class ImportCommandTests
+    {
+        const string ServiceGuid = "f0000000-0000-0000-0000-000000000001";
+
+        // A folder's name may hold a dot or a character no file name holds: its
+        // file (FB_Valve.v1.0.xml, FB_Valve.A_B.xml) keeps the real name, which
+        // the folder the import makes gets: one folder, not one per dot, not
+        // one named as the file.
+        [Theory]
+        [InlineData("v1.0", "FB_Valve.v1.0.xml")]
+        [InlineData("A:B", "FB_Valve.A_B.xml")]
+        public void ImportMakesAFolderBelowAPouWithTheNameItsFileHolds(string name, string fileName)
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            branch.Move(branch.GuidOf("M_Toggle"), branch.AddFolder(name, ServiceGuid, branch.GuidOf("FB_Valve")));
+            CheckOut(branch);
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, fileName)), string.Join(", ", Directory.GetFiles(ValveDirectory).Select(Path.GetFileName)));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Single(ide.Calls, call => IsFolderCreation(call));
+            Assert.Single(ide.Calls, call => IsFolderCreation(call, name) && call.Contains(" guid=" + ServiceGuid + " ", StringComparison.Ordinal)
+                && call.Contains(" parent_guid=" + ide.GuidOf("FB_Valve") + " ", StringComparison.Ordinal));
+            Assert.Equal(new[] { fileName }, Directory.GetFiles(ValveDirectory, "FB_Valve.*.xml").Select(Path.GetFileName));
+            AssertInStep(ide);
+        }
+
+        // A branch whose member went into folders below its POU brings both the
+        // pragma and each folder's file (FB_Valve.Service.Old.xml).  The import
+        // makes each folder the IDE lacks once, below its parent, with the guid
+        // its file names, and puts the member into the inner one; a folder the
+        // IDE already has stays, also with a guid of its own, which its file on
+        // disk then takes.  Disk, base and IDE agree after, and no
+        // Name/.cds-object.xml appears.
+        [Theory]
+        [InlineData("Service members", false, false)]
+        [InlineData("Service/Old", false, false)]
+        [InlineData("Service/Old", true, true)]
+        [InlineData("Service/Old", true, false)]
+        public void ImportMakesTheFoldersBelowAPouABranchBringsOnceAndKeepsTheirFiles(string folder, bool ideHasTheOuter, bool sameGuid)
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            var names = folder.Split('/');
+            var guids = names.Select((name, index) => "f0000000-0000-0000-0000-00000000000" + (index + 1)).ToArray();
+            for (var index = 0; index < names.Length; index++) branch.AddFolder(names[index], guids[index], index == 0 ? valve : guids[index - 1]);
+            branch.Move(branch.GuidOf("M_Toggle"), guids.Last());
+            var ideOuter = sameGuid ? guids[0] : "f0000000-0000-0000-0000-0000000000aa";
+            if (ideHasTheOuter) ide.AddFolder(names[0], ideOuter, valve);
+            CheckOut(branch);
+            var files = names.Select((name, index) => "FB_Valve." + string.Join(".", names.Take(index + 1)) + ".xml").ToArray();
+            Assert.All(files, file => Assert.True(File.Exists(Path.Combine(ValveDirectory, file)), file));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.DoesNotContain(ide.Calls, call => call.StartsWith("objects.import ", StringComparison.Ordinal));
+            for (var index = 0; index < names.Length; index++)
+                Assert.Equal(index == 0 && ideHasTheOuter ? 0 : 1, ide.Calls.Count(call => IsFolderCreation(call, names[index])
+                    && call.Contains(" guid=" + guids[index] + " ", StringComparison.Ordinal)
+                    && call.Contains(" parent_guid=" + (index == 0 ? valve : index == 1 && ideHasTheOuter ? ideOuter : guids[index - 1]) + " ", StringComparison.Ordinal)));
+            Assert.Equal(names.Length - (ideHasTheOuter ? 1 : 0), ide.Calls.Count(call => IsFolderCreation(call)));
+            Assert.Single(ide.Calls, call => call.StartsWith("objects.move ", StringComparison.Ordinal) && call.Contains(" parent_guid=" + guids.Last() + " ", StringComparison.Ordinal));
+            Assert.All(files, file => Assert.True(File.Exists(Path.Combine(ValveDirectory, file)), file));
+            Assert.False(Directory.Exists(Path.Combine(ValveDirectory, "FB_Valve")), "no FB_Valve directory");
+            AssertInStep(ide);
+        }
+
+        // A folder below a POU whose outer folder's file is gone from the disk
+        // (FB_Valve.Service.Old.xml without FB_Valve.Service.xml): the outer
+        // folder is read from the file name, made below the POU, and the inner
+        // one below it with its file's guid, once each.
+        [Fact]
+        public void ImportReadsAnOuterFolderBelowAPouWhoseFileIsGoneFromTheFileName()
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            var service = branch.AddFolder("Service", ServiceGuid, branch.GuidOf("FB_Valve"));
+            branch.Move(branch.GuidOf("M_Toggle"), branch.AddFolder("Old", "f0000000-0000-0000-0000-000000000002", service));
+            CheckOut(branch);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Equal(2, ide.Calls.Count(call => IsFolderCreation(call)));
+            var made = ide.Calls.Single(call => IsFolderCreation(call, "Service") && call.Contains(" parent_guid=" + ide.GuidOf("FB_Valve") + " ", StringComparison.Ordinal));
+            Assert.DoesNotContain(" guid=", made.Replace(" parent_guid=", " "), StringComparison.Ordinal);
+            Assert.Single(ide.Calls, call => IsFolderCreation(call, "Old") && call.Contains(" guid=f0000000-0000-0000-0000-000000000002 ", StringComparison.Ordinal)
+                && call.Contains(" parent_guid=" + ide.GuidOf("Service") + " ", StringComparison.Ordinal));
+            AssertInStep(ide);
+        }
+
+        // A POU renamed on disk takes the folder below it along: the IDE's folder
+        // stays below the renamed POU, and its file, renamed with the POU's, goes
+        // to the sync base in place of the old one.
+        [Fact]
+        public void ImportOfARenamedPouKeepsTheFolderBelowItAndItsFile()
+        {
+            var ide = FixtureIde();
+            ide.Move(ide.GuidOf("M_Toggle"), ide.AddFolder("Service", ServiceGuid, ide.GuidOf("FB_Valve")));
+            ExportFrom(ide);
+            var branch = FixtureIde();
+            branch.Move(branch.GuidOf("M_Toggle"), branch.AddFolder("Service", ServiceGuid, branch.GuidOf("FB_Valve")));
+            branch.Rename(branch.GuidOf("FB_Valve"), "FB_Pump");
+            CheckOut(branch);
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, "FB_Pump.Service.xml")));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Single(ide.Calls, call => call.StartsWith("objects.rename ", StringComparison.Ordinal) && call.Contains(" name=FB_Pump ", StringComparison.Ordinal));
+            Assert.DoesNotContain(ide.Calls, call => IsFolderCreation(call) || call.StartsWith("objects.delete ", StringComparison.Ordinal));
+            AssertInStep(ide);
+        }
+
+        // The IDE deleted the folders below a POU, the member in them with them:
+        // --force makes each folder again below its parent with the guid its file
+        // names, the member again inside, as the disk has them.
+        [Theory]
+        [InlineData("Service")]
+        [InlineData("Service/Old")]
+        public void ImportForceMakesTheFoldersBelowAPouTheIdeDeletedAgain(string folder)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            var names = folder.Split('/');
+            var guids = names.Select((name, index) => "f0000000-0000-0000-0000-00000000000" + (index + 1)).ToArray();
+            for (var index = 0; index < names.Length; index++) ide.AddFolder(names[index], guids[index], index == 0 ? valve : guids[index - 1]);
+            ide.Move(ide.GuidOf("M_Toggle"), guids.Last());
+            ExportFrom(ide);
+            ide.Delete(guids[0]);
+            var result = RunOn(ide, "import", "--force");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.DoesNotContain(ide.Calls, call => call.StartsWith("objects.import ", StringComparison.Ordinal));
+            for (var index = 0; index < names.Length; index++)
+                Assert.Single(ide.Calls, call => IsFolderCreation(call, names[index]) && call.Contains(" guid=" + guids[index] + " ", StringComparison.Ordinal)
+                    && call.Contains(" parent_guid=" + (index == 0 ? valve : guids[index - 1]) + " ", StringComparison.Ordinal));
+            Assert.Equal(names.Length, ide.Calls.Count(call => IsFolderCreation(call)));
+            AssertInStep(ide);
+        }
+
+        // A branch that brings only an empty folder below a POU: the folder the
+        // import makes is a change of the project, which --save saves and the
+        // answer names as made.
+        [Fact]
+        public void ImportSavesAndNamesAFolderBelowAPouItMakes()
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            branch.AddFolder("Service", ServiceGuid, branch.GuidOf("FB_Valve"));
+            CheckOut(branch);
+            var result = RunOn(ide, "import", "--save");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Single(ide.Calls, call => IsFolderCreation(call, "Service"));
+            Assert.Equal(true, result["saved"]);
+            Assert.Contains(ide.Calls, call => call.StartsWith("project.save ", StringComparison.Ordinal));
+            Assert.Contains("Service", ((System.Collections.IEnumerable)result["created_native_objects"]).Cast<object>().Select(Convert.ToString));
+            Assert.Contains(((System.Collections.IEnumerable)result["created_objects"]).Cast<IDictionary<string, object>>(),
+                made => Equals(made["name"], "Service") && Equals(made["path"], "PLC_Stabur/Plc Logic/Application/FB_Valve.Service.xml"));
+            AssertInStep(ide);
+        }
+
+        // A folder below a POU the IDE deleted has no place to go: the dry run
+        // refuses as the import does, before anything changes.
+        [Fact]
+        public void ImportAndItsDryRunRefuseAFolderBelowAPouTheIdeDeleted()
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            branch.AddFolder("Service", ServiceGuid, branch.GuidOf("FB_Valve"));
+            CheckOut(branch);
+            ide.Delete(ide.GuidOf("FB_Valve"));
+            var dry = RunOn(ide, "import", "--dry-run");
+            Assert.True(dry.ContainsKey("refused"), Json.Pretty(dry));
+            var failure = Assert.Throws<CliFailure>(() => RunOn(ide, "import"));
+            Assert.Equal(dry["refused"], failure.Message);
+            Assert.Contains("FB_Valve.Service.xml", failure.Message);
+            Assert.DoesNotContain(ide.Calls, call => new[] { "objects.create ", "objects.move ", "objects.delete ", "objects.settext " }.Any(call.StartsWith));
+        }
+
+        // A folder beside a POU whose name starts with the POU's (FB_Valve.Backup
+        // in Application, its file FB_Valve.Backup.xml) is made where its file
+        // says it is, not below the POU.
+        [Fact]
+        public void ImportMakesAFolderNamedAfterAPouBesideItNotBelowIt()
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            branch.AddFolder("FB_Valve.Backup", ServiceGuid, branch.GuidOf("Application"));
+            CheckOut(branch);
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, "FB_Valve.Backup.xml")));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Single(ide.Calls, call => IsFolderCreation(call));
+            Assert.Single(ide.Calls, call => IsFolderCreation(call, "FB_Valve.Backup") && call.Contains(" parent_guid=" + ide.GuidOf("Application") + " ", StringComparison.Ordinal));
+            AssertInStep(ide);
+        }
+
+        string ValveDirectory => Path.Combine(ViewFolder.Of(_root), "PLC_Stabur", "Plc Logic", "Application");
+
+        static SnapshotIde FixtureIde() => new SnapshotIde(Path.Combine(Fixture, "snapshot.xml"));
+
+        // The disk and the sync base become *ide*'s export, as after cts export.
+        void ExportFrom(SnapshotIde ide)
+        {
+            File.Delete(StampPath());
+            Export(ide.Reply);
+            ide.Calls.Clear();
+        }
+
+        // The disk becomes *branch*'s export, as a checkout of a branch brings it;
+        // the sync base and what cts keeps beside it stay the last export's.
+        void CheckOut(SnapshotIde branch)
+        {
+            var kept = GitRepository.Run(_root, "rev-parse refs/cts/base").Trim();
+            var state = Path.GetDirectoryName(StampPath());
+            var files = Directory.GetFiles(state).ToDictionary(path => path, File.ReadAllBytes);
+            ExportFrom(branch);
+            Git("update-ref refs/cts/base " + kept);
+            foreach (var path in Directory.GetFiles(state).Where(path => !files.ContainsKey(path))) File.Delete(path);
+            foreach (var file in files) File.WriteAllBytes(file.Key, file.Value);
+        }
+
+        // *command* against *ide*, which changed since cts last read it.
+        IDictionary<string, object> RunOn(SnapshotIde ide, string command, params string[] flags) =>
+            ImportCommand.Execute(Call(command, flags, ide.Reply, false, null, "session:" + Guid.NewGuid().ToString("N")));
+
+        // Disk and IDE hold the same project, and the sync base holds the disk's
+        // files of the POUs in Application.
+        void AssertInStep(SnapshotIde ide)
+        {
+            var compared = CompareCommand.Execute(Call("compare", null, ide.Reply, false, null, "session:" + Guid.NewGuid().ToString("N")));
+            var objects = (IDictionary<string, object>)compared["objects"];
+            Assert.True(objects.Values.All(list => !((System.Collections.IEnumerable)list).Cast<object>().Any()), Json.Pretty(compared));
+            var view = ExportCommand.Relative(_root, ValveDirectory);
+            var disk = Directory.GetFiles(ValveDirectory).Select(Path.GetFileName).Where(name => name.StartsWith("FB_", StringComparison.Ordinal)).OrderBy(name => name, StringComparer.Ordinal).ToList();
+            var held = GitRepository.Run(_root, "ls-tree --name-only refs/cts/base " + ProcessArgs.Quote(view + "/"))
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(path => path.Substring(path.LastIndexOf('/') + 1))
+                .Where(name => name.StartsWith("FB_", StringComparison.Ordinal)).OrderBy(name => name, StringComparer.Ordinal).ToList();
+            Assert.Equal(disk, held);
+            foreach (var name in disk)
+                Assert.Equal(File.ReadAllText(Path.Combine(ValveDirectory, name)), GitRepository.Run(_root, "show " + ProcessArgs.Quote("refs/cts/base:" + view + "/" + name)));
+        }
+
+        // The IDE as one project: project.tree, project.export and the calls that
+        // change objects read and write one snapshot, so tree and export agree.
+        // As in CODESYS a folder is a node of the structured view only: its
+        // object has no parent, and an object in it keeps its container as
+        // parent; the tree is the view's.  An object made again is the one
+        // deleted with that name.
+        sealed class SnapshotIde
+        {
+            readonly XDocument _snapshot;
+            readonly Dictionary<string, XElement> _deleted = new Dictionary<string, XElement>(StringComparer.Ordinal);
+            int _made;
+            internal readonly List<string> Calls = new List<string>();
+
+            internal SnapshotIde(string snapshot)
+            {
+                _snapshot = XDocument.Load(snapshot, LoadOptions.PreserveWhitespace);
+            }
+
+            // Each structured view (the POU pool, the devices) has its list of entries.
+            IEnumerable<XElement> Entries => _snapshot.Descendants("List2").Where(list => (string)list.Attribute("Name") == "EntryList").SelectMany(list => list.Elements("Single"));
+
+            static XElement Field(XElement parent, string name) => parent?.Elements().FirstOrDefault(element => (string)element.Attribute("Name") == name);
+
+            static string Meta(XElement entry, string name) => (Field(Field(entry, "MetaObject"), name)?.Value ?? "").Trim().Trim('{', '}');
+
+            XElement Entry(string guid) => Entries.FirstOrDefault(entry => string.Equals(Meta(entry, "Guid"), guid, StringComparison.OrdinalIgnoreCase));
+
+            static string ViewParent(XElement entry) => Field(entry, "ParentSVNodeGuid").Value.Trim();
+
+            IEnumerable<XElement> Below(string guid) => Entries.Where(entry => string.Equals(ViewParent(entry), guid, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            static bool IsFolder(XElement entry) => Meta(entry, "TypeGuid") == ObjectKinds.FolderType;
+
+            // The object an object below *viewParent* has as parent: the first above it that is no folder.
+            string Container(string viewParent)
+            {
+                var entry = Entry(viewParent);
+                return IsFolder(entry) ? Container(ViewParent(entry)) : viewParent;
+            }
+
+            internal string GuidOf(string name) => Meta(Entries.Single(entry => Meta(entry, "Name") == name), "Guid");
+
+            internal string AddFolder(string name, string guid, string parentGuid)
+            {
+                Entry(parentGuid).Parent.Add(new XElement("Single", new XAttribute("Type", "{6198ad31-4b98-445c-927f-3258a0e82fe3}"), new XAttribute("Method", "IArchivable"),
+                    new XElement("Single", new XAttribute("Name", "IsRoot"), new XAttribute("Type", "bool"), "False"),
+                    new XElement("Single", new XAttribute("Name", "MetaObject"), new XAttribute("Type", "{81297157-7ec9-45ce-845e-84cab2b88ade}"), new XAttribute("Method", "IArchivable"),
+                        new XElement("Single", new XAttribute("Name", "Guid"), new XAttribute("Type", "System.Guid"), guid),
+                        new XElement("Single", new XAttribute("Name", "ParentGuid"), new XAttribute("Type", "System.Guid"), Guid.Empty),
+                        new XElement("Single", new XAttribute("Name", "Name"), new XAttribute("Type", "string"), name),
+                        new XElement("Dictionary", new XAttribute("Type", "{2c41fa04-1834-41c1-816e-303c7aa2c05b}"), new XAttribute("Name", "Properties")),
+                        new XElement("Single", new XAttribute("Name", "TypeGuid"), new XAttribute("Type", "System.Guid"), ObjectKinds.FolderType),
+                        new XElement("Null", new XAttribute("Name", "EmbeddedTypeGuids")),
+                        new XElement("Single", new XAttribute("Name", "Timestamp"), new XAttribute("Type", "long"), "1")),
+                    new XElement("Single", new XAttribute("Name", "Object"), new XAttribute("Type", "{" + ObjectKinds.FolderType + "}"), new XAttribute("Method", "IArchivable")),
+                    new XElement("Single", new XAttribute("Name", "ParentSVNodeGuid"), new XAttribute("Type", "System.Guid"), parentGuid),
+                    new XElement("Array", new XAttribute("Name", "Path"), new XAttribute("Type", "string")),
+                    new XElement("Single", new XAttribute("Name", "Index"), new XAttribute("Type", "int"), "-1")));
+                Place(Entry(guid));
+                return guid;
+            }
+
+            internal void Move(string guid, string parentGuid)
+            {
+                var entry = Entry(guid);
+                if (!IsFolder(entry)) Field(Field(entry, "MetaObject"), "ParentGuid").Value = Container(parentGuid);
+                Field(entry, "ParentSVNodeGuid").Value = parentGuid;
+                Place(entry);
+            }
+
+            // CODESYS renames the POU in its declaration too.
+            internal void Rename(string guid, string name)
+            {
+                var entry = Entry(guid);
+                var old = Meta(entry, "Name");
+                Field(Field(entry, "MetaObject"), "Name").Value = name;
+                var declaration = Blob(entry, "Interface");
+                if (declaration != null) declaration.Value = declaration.Value.Replace(" " + old, " " + name);
+                foreach (var child in Below(guid)) Place(child);
+            }
+
+            internal void Delete(string guid)
+            {
+                var entry = Entry(guid);
+                foreach (var child in Below(guid)) Delete(Meta(child, "Guid"));
+                _deleted[Meta(entry, "Name")] = entry;
+                entry.Remove();
+            }
+
+            // The entry's path: its parent's, and the parent's name; the same for what is below it.
+            void Place(XElement entry)
+            {
+                var parent = Entry(ViewParent(entry));
+                Field(entry, "Path").ReplaceNodes(Field(parent, "Path").Elements().Select(element => element.Value).Append(Meta(parent, "Name"))
+                    .Select(name => new XElement("Single", new XAttribute("Type", "string"), name)));
+                foreach (var child in Below(Meta(entry, "Guid"))) Place(child);
+            }
+
+            static XElement Blob(XElement entry, string part) => entry.Descendants().FirstOrDefault(element => (string)element.Attribute("Name") == part)
+                ?.Descendants().FirstOrDefault(element => (string)element.Attribute("Name") == "TextBlobForSerialisation");
+
+            IDictionary<string, object> Node(XElement entry) => new Dictionary<string, object>
+            {
+                { "name", Meta(entry, "Name") }, { "guid", Meta(entry, "Guid") }, { "type", Meta(entry, "TypeGuid") },
+                { "children", Below(Meta(entry, "Guid")).Select(Node).ToList() },
+            };
+
+            internal IDictionary<string, object> Reply(string method, IDictionary<string, object> args)
+            {
+                Calls.Add(method + " " + string.Concat(args.Where(pair => pair.Key != "declaration" && pair.Key != "implementation" && pair.Key != "xml")
+                    .OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value + " ")));
+                var none = new Dictionary<string, object>();
+                switch (method)
+                {
+                    case "project.tree":
+                        var guids = new HashSet<string>(Entries.Select(entry => Meta(entry, "Guid")), StringComparer.OrdinalIgnoreCase);
+                        return new Dictionary<string, object> { { "name", "demo" }, { "children", Entries.Where(entry => !guids.Contains(ViewParent(entry))).Select(Node).ToList() } };
+                    case "project.export":
+                        if (!args.TryGetValue("guids", out var wanted)) { _snapshot.Save(Convert.ToString(args["path"]), SaveOptions.DisableFormatting); return none; }
+                        return SnapshotReply(args, ((IEnumerable<object>)wanted).Select(guid => Entry(Convert.ToString(guid))).Where(entry => entry != null).Select(entry => entry.ToString()).ToArray());
+                    case "objects.create":
+                        var name = Convert.ToString(args["name"]);
+                        var given = args.TryGetValue("guid", out var own) ? Convert.ToString(own) : null;
+                        var made = given != null && Entry(given) == null ? given : "f1000000-0000-0000-0000-0000000000" + (++_made).ToString("x2");
+                        if (Equals(args["kind"], "folder")) AddFolder(name, made, Convert.ToString(args["parent_guid"]));
+                        else
+                        {
+                            var again = new XElement(_deleted[name]);
+                            Field(Field(again, "MetaObject"), "Guid").Value = made;
+                            Entry(Convert.ToString(args["parent_guid"])).Parent.Add(again);
+                            Move(made, Convert.ToString(args["parent_guid"]));
+                            SetText(again, args);
+                        }
+                        return new Dictionary<string, object> { { "guid", made } };
+                    case "objects.move": Move(Convert.ToString(args["guid"]), Convert.ToString(args["parent_guid"])); return none;
+                    case "objects.rename": Rename(Convert.ToString(args["guid"]), Convert.ToString(args["name"])); return none;
+                    case "objects.delete": Delete(Convert.ToString(args["guid"])); return none;
+                    case "objects.settext": SetText(Entry(Convert.ToString(args["guid"])), args); return none;
+                    case "objects.texts":
+                        return new Dictionary<string, object> { { "objects", ((IEnumerable<object>)args["guids"]).Select(Convert.ToString).Select(guid => (object)new Dictionary<string, object>
+                            { { "guid", guid }, { "declaration", Blob(Entry(guid), "Interface")?.Value }, { "implementation", Blob(Entry(guid), "Implementation")?.Value } }).ToList() } };
+                    case "project.save": return none;
+                    // No IDE cache: each compare reads the whole export.
+                    case "project.skeleton": throw new AgentException("unknown_method", "unknown method");
+                }
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }
+
+            static void SetText(XElement entry, IDictionary<string, object> args)
+            {
+                foreach (var part in new[] { ("declaration", "Interface"), ("implementation", "Implementation") })
+                    if (args.TryGetValue(part.Item1, out var text) && Blob(entry, part.Item2) is XElement blob) blob.Value = Convert.ToString(text);
+            }
+        }
+    }
+}

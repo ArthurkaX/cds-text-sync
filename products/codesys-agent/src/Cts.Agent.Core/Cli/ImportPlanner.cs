@@ -207,13 +207,18 @@ namespace Cts.Cli
                         _work.NativeRecords.Add(container);
                         _work.ForceRecords.Add(container);
                     }
-                // A folder below a POU is made below it with the members, after a new POU is made.
+                // A folder below a POU is made below it with the members, after a new POU is made;
+                // one the IDE has stays, its file as the IDE writes it, and --force makes one the
+                // IDE deleted again.  The IDE's tree leaves such folders out (a member's path has
+                // none), so the folder's file, not the native objects' path, places it.
                 _work.MemberFolders = new List<MemberFolder>();
-                foreach (var record in _work.NativeRecords.Where(record => record.Category == "added").ToList())
+                foreach (var record in _work.NativeRecords.Where(record => record.Category == "added" || record.Category == "modified"
+                    || force && record.Category == "ide_changed").ToList())
                 {
                     var folder = MemberFolderAt(record.Path);
                     if (folder == null) continue;
                     _work.NativeRecords.Remove(record);
+                    _work.ForceRecords.Remove(record);
                     _work.MemberFolders.Add(folder);
                 }
                 // An empty folder's file is Name.xml, not Name/.cds-object.xml: a new one is made as the other folders are.
@@ -256,6 +261,12 @@ namespace Cts.Cli
             // A folder's file beside a POU's, Owner.Folder.xml (Owner.Outer.Inner.xml),
             // as export writes a folder below a POU: the POU whose file's name it
             // extends and the folder's path below it; null for any other file.
+            // A name may hold a dot or lose a character to the file name, so the
+            // path is the names the files hold, each level's file found by the
+            // guid of the folder above it; only a level whose file is gone is
+            // read from the file name.  A folder whose file names the POU's
+            // container as its parent (Owner.Backup beside Owner) lies beside
+            // the POU, not below it.
             MemberFolder MemberFolderAt(string path)
             {
                 if (path.EndsWith("/.cds-object.xml", StringComparison.OrdinalIgnoreCase) || !File.Exists(ViewFile(path)) || !FolderFileAt(path)) return null;
@@ -264,7 +275,29 @@ namespace Cts.Cli
                     .Select(item => new { item.Key, Stem = Path.ChangeExtension(item.File, null).Replace('\\', '/') })
                     .Where(item => stem.StartsWith(item.Stem + ".", StringComparison.OrdinalIgnoreCase))
                     .OrderByDescending(item => item.Stem.Length).FirstOrDefault();
-                return owner == null ? null : new MemberFolder { Owner = owner.Key, Folder = stem.Substring(owner.Stem.Length + 1).Replace('.', '/'), Path = path };
+                if (owner == null) return null;
+                // The folders' files beside the POU's by guid: name and the guid of the node above.
+                var levels = Directory.GetFiles(ViewFile(ParentKey(stem)), Path.GetFileName(owner.Stem) + ".*.xml")
+                    .Select(file => ExportCommand.Relative(_work.View, file)).Where(FolderFileAt)
+                    .Select(file => File.ReadAllText(ViewFile(file)))
+                    .Select(xml => new { Guid = GuidKey(NativeMetaValue(xml, "Guid") ?? ""), Name = NativeMetaValue(xml, "Name"), Above = GuidKey(NativeMetaValue(xml, "ParentSVNodeGuid") ?? "") })
+                    .GroupBy(level => level.Guid).ToDictionary(group => group.Key, group => group.First());
+                var own = File.ReadAllText(ViewFile(path));
+                var names = new List<string> { NativeMetaValue(own, "Name") };
+                var above = GuidKey(NativeMetaValue(own, "ParentSVNodeGuid") ?? "");
+                while (names.Count <= levels.Count && levels.TryGetValue(above, out var level))
+                {
+                    names.Insert(0, level.Name);
+                    above = level.Above;
+                }
+                var container = ViewFile(ParentKey(stem) + "/.cds-object.xml");
+                if (above.Trim('0', '-').Length == 0 || File.Exists(container) && above == GuidKey(NativeMetaValue(File.ReadAllText(container), "Guid") ?? "")) return null;
+                var named = string.Concat(names.Select(name => "." + ProjectModel.SafeComponent(name)));
+                var rest = stem.Substring(owner.Stem.Length);
+                if (!_work.IdeByPath.TryGetValue(owner.Key, out var ownerGuid) || GuidKey(ownerGuid) != above)
+                    if (rest.Length > named.Length && rest.EndsWith(named, StringComparison.OrdinalIgnoreCase))
+                        names.InsertRange(0, rest.Substring(1, rest.Length - named.Length - 1).Split('.'));
+                return new MemberFolder { Owner = owner.Key, Folder = string.Join("/", names), Path = path };
             }
 
             bool NewEmptyFolder(CompareRecord record)
@@ -473,6 +506,11 @@ namespace Cts.Cli
                     if (parent != null && !_work.IdeByPath.ContainsKey(parent) && !_folderCreateKeys.Contains(parent, StringComparer.OrdinalIgnoreCase) && !forcedParent && !_addedKeys.Contains(parent))
                         return Refused(_call, _work.Data, "no IDE parent to restore " + item.Key);
                 }
+                // A folder below a POU goes below the POU the IDE has, this import makes or --force makes again.
+                foreach (var folder in _work.MemberFolders)
+                    if (!_work.IdeByPath.ContainsKey(folder.Owner) && !_addedKeys.Contains(folder.Owner)
+                        && !_work.ForcedCreateItems.Any(item => item.Key.Equals(folder.Owner, StringComparison.OrdinalIgnoreCase)))
+                        return Refused(_call, _work.Data, "no IDE parent for new folder " + folder.Path + ": its POU " + folder.Owner + " is not in the IDE");
                 return null;
             }
 
