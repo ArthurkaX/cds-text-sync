@@ -83,7 +83,7 @@ namespace Cts.Analysis
             if (written != null)
             {
                 var part = _part(written.Member, written.Field);
-                return !Mapped(written) && Of(written).Where(access => !access.Write && !access.Handed && GlobalAccessIndex.Overlap(_part(access.Member, access.Field), part))
+                return !Kept(written) && Of(written).Where(access => !access.Write && !access.Handed && GlobalAccessIndex.Overlap(_part(access.Member, access.Field), part))
                     .All(access => access.Unit == unit && access.Through == null && Shows(unit, access.Offset - unit.Body.Base, depth + 1));
             }
             var root = Regex.Match(text.Substring(begin), @"^[A-Za-z_]\w*").Value;
@@ -101,7 +101,7 @@ namespace Cts.Analysis
                 foreach (var argument in _graph.InOut(caller).Where(argument => argument.Callee == unit && argument.Parameter.Equals(root, StringComparison.OrdinalIgnoreCase)))
                 {
                     var globals = _accesses(caller).Where(access => access.Through == unit && access.Offset == caller.Body.At(argument.Start)).ToList();
-                    if (globals.Count == 0 || globals.Any(Mapped)
+                    if (globals.Count == 0 || globals.Any(Kept)
                         || globals.Any(global => Of(global).Any(access => !access.Write && !access.Handed && access.Through != unit))) return false;
                     bound++;
                 }
@@ -125,8 +125,9 @@ namespace Cts.Analysis
             return _pure[function.Id] = true;
         }
 
-        // A global placed at an address (AT %Q...) is an output, no display.
-        static bool Mapped(GlobalAccess access) =>
+        // A global placed at an address (AT %Q...) is an output, and a
+        // program's variable keeps the value for the program: no display.
+        static bool Kept(GlobalAccess access) => access.Global.Kind == Kinds.Program ||
             Regex.IsMatch(access.Global.DeclarationSection.Text, @"(?<![\w.])" + Regex.Escape(access.Member.Name) + @"\s+AT\s+%", RegexOptions.IgnoreCase);
 
         // Every access of the global in the project's code.

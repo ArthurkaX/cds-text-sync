@@ -96,7 +96,8 @@ namespace Cts.Agent.Tests
             const string Once = "IF NOT xInit THEN\n    GVL.nMode := 1;\n    xInit := TRUE;\nEND_IF\n";
             // Set back by its program, or set by another program.
             Assert.Single(Find("CTS0102", Programs(Mode, Run, Once + "IF x > 5 THEN\n    xInit := FALSE;\nEND_IF\n", "    xInit : BOOL;\n")));
-            Assert.Single(Find("CTS0102", Programs(Mode, Run + "Slow.xInit := FALSE;\n", Once, "    xInit : BOOL;\n")));
+            // The latch itself is then written by both tasks too.
+            Assert.Equal(new[] { "GVL.nMode", "Slow.xInit" }, Find("CTS0102", Programs(Mode, Run + "Slow.xInit := FALSE;\n", Once, "    xInit : BOOL;\n")).Select(message => message.Split('\'')[1]));
             // Not set on every way through the arm, or one of an OR.
             Assert.Single(Find("CTS0102", Programs(Mode, Run, "IF NOT xInit THEN\n    GVL.nMode := 1;\n    IF x > 0 THEN\n        xInit := TRUE;\n    END_IF\nEND_IF\n", "    xInit : BOOL;\n")));
             Assert.Single(Find("CTS0102", Programs(Mode, Run, Once.Replace("NOT xInit", "NOT xInit OR x > 0"), "    xInit : BOOL;\n")));

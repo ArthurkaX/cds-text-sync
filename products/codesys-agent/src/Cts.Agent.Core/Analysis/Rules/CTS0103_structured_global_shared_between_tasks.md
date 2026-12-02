@@ -5,8 +5,8 @@ related: [CTS0102, CTS0104]
 
 ## What it is
 
-A GVL variable of a structure (or union), array or string type that a task
-of an application writes, whole or in part, and another task of the same
+A GVL variable, or a variable of a program (`PROG.stData`), of a structure
+(or union), array or string type that a task of an application writes, whole or in part, and another task of the same
 application reads, where the read can take in part old and part new values:
 
 - one piece of code (a POU, method or action) changes several parts and one
@@ -29,7 +29,8 @@ one, or over a byte array copied whole) is reported; bits set in a word laid
 over a union are not. Several tasks that write different parts of the
 variable are listed together as writers; tasks that write the same part are
 CTS0102's instead. A variable handed to a `VAR_IN_OUT` counts as what the
-callee does with the parameter: read, written, or not touched at all.
+callee does with the parameter: read, written, or not touched at all, and a
+property used counts as what its `GET` or `SET` does.
 
 A read that only feeds a display is not reported: the value of a plain
 assignment, through pure functions at most (operators, conversions, string

@@ -150,6 +150,12 @@ namespace Cts.Analysis
             return _blockTypes.Contains(type) || _blockTypes.Contains(LastSegment(type));
         }
 
+        // The names and types of a block's or program's variables, or of a
+        // structure's fields.
+        internal static IEnumerable<Tuple<string, string>> Fields(Unit unit) => unit.Kind == Kinds.Struct
+            ? (unit.Dut?.Fields ?? new List<DutField>()).Select(field => Tuple.Create(field.Name, field.Type))
+            : unit.Members().Select(member => Tuple.Create(member.Name, member.Type));
+
         // The name after the last '.': " Lib.FB_Pump " -> "FB_Pump".
         internal static string LastSegment(string name)
         {

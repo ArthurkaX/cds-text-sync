@@ -269,7 +269,8 @@ namespace Cts.Docs
             {
                 var symbol = Symbol(unit.QualifiedName);
                 if (symbol == null) continue;
-                foreach (var access in globals.AccessesFor(unit).Where(access => !access.Handed))
+                // A program's own code using its variables uses nothing outside.
+                foreach (var access in globals.AccessesFor(unit).Where(access => !access.Handed && access.Global != (snapshot.InstanceOwner(unit) ?? unit)))
                 {
                     (access.Write ? symbol.Writes : symbol.Reads).Add(access.Global.QualifiedName + "." + access.Member.Name);
                     var list = Symbol(access.Global.QualifiedName);

@@ -8,7 +8,7 @@ namespace Cts.Analysis.Rules
     // the writer, or is interrupted by it, sees part old and part new.
     internal sealed class CTS0103 : Rule
     {
-        internal CTS0103() : base("CTS0103", "Structured global shared between tasks", Analysis.Severity.Suspicious, "Concurrency", "A structure, array or string one task writes and another reads may be seen half updated.", Analysis.Kinds.Gvl, Analysis.Kinds.GvlPersistent)
+        internal CTS0103() : base("CTS0103", "Structured global shared between tasks", Analysis.Severity.Suspicious, "Concurrency", "A structure, array or string one task writes and another reads may be seen half updated.", Analysis.Kinds.Gvl, Analysis.Kinds.GvlPersistent, Analysis.Kinds.Program)
         {
             Requires = new[] { Needs.Declarations, Needs.ExecutionGraph };
         }

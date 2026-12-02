@@ -27,7 +27,7 @@ namespace Cts.Analysis.Rules
             {
                 // A method or action writes for its block or program.
                 var owner = (context.Snapshot.InstanceOwner(unit) ?? unit).Display();
-                foreach (var access in context.Globals.AccessesFor(unit).Where(access => access.Write && visible.Contains(access.Global.Id)))
+                foreach (var access in context.Globals.AccessesFor(unit).Where(access => access.Write && Analysis.Kinds.IsGlobals(access.Global.Kind) && visible.Contains(access.Global.Id)))
                 {
                     var key = access.Global.Id + "|" + access.Member.Name.ToLowerInvariant();
                     if (!writes.TryGetValue(key, out var list)) { writes[key] = list = new List<Tuple<string, string>>(); members[key] = access; }

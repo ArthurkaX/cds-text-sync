@@ -19,7 +19,8 @@ namespace Cts.Analysis
     }
 
     // A call of a block's method or action through an instance
-    // (fbAxis.Stop(), PRG_Main.fbAxis.Stop()): it runs in the caller's task.
+    // (fbAxis.Stop(), PRG_Main.fbAxis.Stop()), or a use of its property
+    // (fbAxis.Speed): it runs in the caller's task.
     internal sealed class InstanceCall
     {
         internal Unit Member;
@@ -96,7 +97,8 @@ namespace Cts.Analysis
         {
             if (!Sites.TryGetValue(Key(unit.QualifiedName), out var sites)) yield break;
             var text = unit.Body.Text;
-            foreach (var site in sites)
+            // A property's use has no arguments.
+            foreach (var site in sites.Where(site => site.Item3.EndsWith("(", StringComparison.Ordinal)))
             {
                 var callee = _snapshot.ByName(site.Item1).FirstOrDefault(found => Kinds.IsCallable(found.Kind));
                 if (callee == null) continue;
@@ -124,21 +126,38 @@ namespace Cts.Analysis
         }
 
         // Each call unit makes of a method or action of a project block
-        // through an instance; THIS^ and a bare name call the code's own.
+        // through an instance, and each use of a property's accessor; THIS^
+        // and a bare name call the code's own.
         internal IEnumerable<InstanceCall> InstanceCalls(Unit unit)
         {
             var key = Key(unit.QualifiedName);
             if (!Calls.TryGetValue(key, out var callees) || !Sites.TryGetValue(key, out var sites)) yield break;
             foreach (var site in sites.Where(site => callees.Contains(site.Item1)))
             {
-                var member = _snapshot.ByName(site.Item1).FirstOrDefault(found => found.Kind == Kinds.Method || found.Kind == Kinds.Action);
+                var member = _snapshot.ByName(site.Item1).FirstOrDefault(found => found.Kind == Kinds.Method || found.Kind == Kinds.Action || found.Kind == Kinds.PropertyGet || found.Kind == Kinds.PropertySet);
                 if (member == null || _snapshot.InstanceOwner(member)?.Kind != Kinds.FunctionBlock) continue;
+                if (!Through(site.Item3)) continue;
                 var called = Called(site.Item3);
-                var dot = called.LastIndexOf('.');
-                var head = called.Split('.')[0].ToUpperInvariant();
-                if (dot < 0 || head == "THIS" || head == "SUPER") continue;
-                yield return new InstanceCall { Member = member, Instance = called.Substring(0, dot), Start = site.Item2, End = site.Item2 + site.Item3.TrimEnd('(').TrimEnd().Length };
+                yield return new InstanceCall { Member = member, Instance = called.Substring(0, called.LastIndexOf('.')), Start = site.Item2, End = site.Item2 + site.Item3.TrimEnd('(').TrimEnd().Length };
             }
+        }
+
+        // What the unit's code calls by its name, THIS^ or SUPER^: of a
+        // block's code, the methods, actions and accessors of the instance
+        // that runs it.
+        internal IEnumerable<string> OwnCalls(Unit unit)
+        {
+            var key = Key(unit.QualifiedName);
+            if (!Calls.TryGetValue(key, out var callees) || !Sites.TryGetValue(key, out var sites)) return Enumerable.Empty<string>();
+            return sites.Where(site => callees.Contains(site.Item1) && !Through(site.Item3)).Select(site => site.Item1).Distinct(StringComparer.Ordinal);
+        }
+
+        // Whether a call's text names an instance: fb.Stop, not Stop or THIS^.Stop.
+        static bool Through(string call)
+        {
+            var called = Called(call);
+            var head = called.Split('.')[0].TrimEnd('^').ToUpperInvariant();
+            return called.IndexOf('.') >= 0 && head != "THIS" && head != "SUPER";
         }
 
         // The name a call's text calls: "fb . Stop (" is fb.Stop.
@@ -162,7 +181,8 @@ namespace Cts.Analysis
             var caller = Key(unit.QualifiedName);
             var locals = new Dictionary<string, string>();
             foreach (var member in unit.Members().Where(m => m.Name.Length > 0 && m.Type.Length > 0)) locals[Key(member.Name)] = member.Type.Trim();
-            var owner = unit.OwnerName == null ? null : _snapshot.Units.FirstOrDefault(u => Key(u.QualifiedName) == Key(unit.OwnerName));
+            // An accessor's owner is the block or program of its property.
+            var owner = _snapshot.InstanceOwner(unit);
             if (owner != null)
                 foreach (var member in owner.Members().Where(m => m.Name.Length > 0 && m.Type.Length > 0)) locals[Key(member.Name)] = member.Type.Trim();
             // The declared type of a local, a GVL variable, or a member of
@@ -192,22 +212,22 @@ namespace Cts.Analysis
                         if (extends.Success) target = extends.Groups[1].Value;
                     }
                     var method = Resolve(target != null ? target + "." + parts[parts.Length - 1] : parts[parts.Length - 1]);
-                    if (method != null) Add(caller, method, section, match); else AddUnresolved(caller, name, section, match);
+                    if (method != null) Add(caller, method, section.At(match.Index), match.Value); else AddUnresolved(caller, name, section.At(match.Index), match.Value);
                     continue;
                 }
                 if (head == "THIS" || head == "SUPER") continue;
                 var own = parts.Length == 1 ? Scopes(owner ?? unit).Select(scope => Resolve(scope + "." + name)).FirstOrDefault(found => found != null) : null;
-                if (own != null) { Add(caller, own, section, match); continue; }
+                if (own != null) { Add(caller, own, section.At(match.Index), match.Value); continue; }
                 var callee = Resolve(name);
-                if (callee != null) { Add(caller, callee, section, match); continue; }
+                if (callee != null) { Add(caller, callee, section.At(match.Index), match.Value); continue; }
                 var instance = InstanceType(name);
                 if (instance != null)
                 {
                     var fbType = ResolveType(instance);
-                    if (fbType != null) Add(caller, fbType, section, match);
+                    if (fbType != null) Add(caller, fbType, section.At(match.Index), match.Value);
                     // A declared instance of a type not in the view (a library
                     // FB) is not an unresolved call.
-                    else if (!locals.ContainsKey(Key(name)) && !Library.IsFunctionBlock(instance)) AddUnresolved(caller, instance, section, match);
+                    else if (!locals.ContainsKey(Key(name)) && !Library.IsFunctionBlock(instance)) AddUnresolved(caller, instance, section.At(match.Index), match.Value);
                     else AddLibrary(caller, instance);
                     continue;
                 }
@@ -219,10 +239,10 @@ namespace Cts.Analysis
                     {
                         // A method call runs the method, not the block's body.
                         var method = Resolve(type + "." + parts[parts.Length - 1]);
-                        if (method != null) { Add(caller, method, section, match); continue; }
+                        if (method != null) { Add(caller, method, section.At(match.Index), match.Value); continue; }
                         var fbType = ResolveType(type);
-                        if (fbType != null) Add(caller, fbType, section, match);
-                        if (!Library.IsFunctionBlock(type)) AddUnresolved(caller, type + "." + parts[parts.Length - 1], section, match);
+                        if (fbType != null) Add(caller, fbType, section.At(match.Index), match.Value);
+                        if (!Library.IsFunctionBlock(type)) AddUnresolved(caller, type + "." + parts[parts.Length - 1], section.At(match.Index), match.Value);
                         else AddLibrary(caller, type);
                         continue;
                     }
@@ -235,18 +255,70 @@ namespace Cts.Analysis
                     continue;
                 }
                 if (_snapshot.LibraryProvides(name)) AddLibrary(caller, name);
-                else AddUnresolved(caller, name, section, match);
+                else AddUnresolved(caller, name, section.At(match.Index), match.Value);
+            }
+
+            // A property read runs its Get, one written its Set, in the
+            // caller's task: fbAxis.P, PROG.P, THIS^.P, SUPER^.P, and P in
+            // the code of its block or program. In its own accessors P is
+            // the value.
+            var text = section.Text;
+            var itself = unit.Kind == Kinds.PropertyGet || unit.Kind == Kinds.PropertySet ? Snapshot.LastSegment(unit.OwnerName ?? "") : null;
+            foreach (var path in GlobalAccessIndex.Paths(text))
+            {
+                var parts = path.Parts;
+                var head = parts[0].ToUpperInvariant();
+                IEnumerable<string> scopes = null;
+                string property = null;
+                var names = 1;
+                var end = 0;
+                if (head == "THIS" || head == "SUPER")
+                {
+                    var after = Dereferenced.Match(text, path.End);
+                    if (!after.Success) continue;
+                    scopes = Scopes(owner ?? unit).Skip(head == "SUPER" ? 1 : 0);
+                    property = after.Groups["name"].Value;
+                    end = after.Index + after.Length;
+                }
+                else
+                {
+                    // The first part past an instance that names a property.
+                    for (var at = 1; at < parts.Length && property == null; at++)
+                    {
+                        var holder = InstanceType(string.Join(".", parts.Take(at))) ?? (at == 1 && Program(parts[0]) ? parts[0] : null);
+                        var block = holder == null ? null : _snapshot.ByName(Snapshot.LastSegment(holder)).FirstOrDefault(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Program);
+                        if (block == null || !Scopes(block).Any(scope => Accessor(scope, parts[at], false) != null || Accessor(scope, parts[at], true) != null)) continue;
+                        scopes = Scopes(block);
+                        property = parts[at];
+                        names = at + 1;
+                    }
+                    if (property == null && !locals.ContainsKey(Key(parts[0])) && !parts[0].Equals(itself, StringComparison.OrdinalIgnoreCase))
+                    {
+                        scopes = Scopes(owner ?? unit);
+                        property = parts[0];
+                    }
+                }
+                if (property == null) continue;
+                if (end == 0) end = path.Start + Regex.Match(text.Substring(path.Start), @"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){" + (names - 1) + "}").Length;
+                // Only the property itself written, not a part of what it gives, runs the Set.
+                var set = text.Substring(end, path.Selectors - end).Trim().Length == 0 && StBlocks.AssignedAt(text, path.Start, path.Selectors);
+                var accessor = scopes.Select(scope => Accessor(scope, property, set)).FirstOrDefault(found => found != null);
+                if (accessor != null) Add(caller, accessor, section.At(path.Start), text.Substring(path.Start, end - path.Start));
             }
         }
+
+        static readonly Regex Dereferenced = new Regex(@"\G\s*\^\s*\.\s*(?<name>[A-Za-z_]\w*)");
+
+        // The key of the Set or the Get of the block's property, or null.
+        string Accessor(string block, string property, bool set) => Resolve(block + "." + property + (set ? ".set" : ".get"));
 
         bool Program(string name) => _snapshot.ByName(name).Any(unit => unit.Kind == Kinds.Program);
 
         // The type of member name of the program or function block type.
         string MemberType(string type, string name)
         {
-            var holder = _snapshot.ByName(Snapshot.LastSegment(type)).FirstOrDefault(unit => unit.Kind == Kinds.Program || unit.Kind == Kinds.FunctionBlock);
-            var member = holder?.Members().FirstOrDefault(m => Key(m.Name) == Key(name) && m.Type.Length > 0);
-            return member?.Type.Trim();
+            var holder = _snapshot.ByName(Snapshot.LastSegment(type)).FirstOrDefault(unit => unit.Kind == Kinds.Program || unit.Kind == Kinds.FunctionBlock || unit.Kind == Kinds.Struct);
+            return holder == null ? null : Snapshot.Fields(holder).Where(field => Key(field.Item1) == Key(name) && field.Item2.Length > 0).Select(field => field.Item2.Trim()).FirstOrDefault();
         }
 
         // A function block and the blocks it extends, nearest first: where a
@@ -262,16 +334,16 @@ namespace Cts.Analysis
             }
         }
 
-        void Add(string caller, string callee, Section section, Match match)
+        void Add(string caller, string callee, int offset, string text)
         {
             if (!Calls.TryGetValue(caller, out var set)) Calls[caller] = set = new SortedSet<string>(StringComparer.Ordinal);
             set.Add(callee);
-            Site(caller, callee, section, match);
+            Site(caller, callee, offset, text);
         }
 
-        void AddUnresolved(string caller, string name, Section section, Match match)
+        void AddUnresolved(string caller, string name, int offset, string text)
         {
-            Site(caller, name, section, match);
+            Site(caller, name, offset, text);
             if (!Unresolved.TryGetValue(caller, out var set)) Unresolved[caller] = set = new SortedSet<string>(StringComparer.Ordinal);
             set.Add(name);
         }
@@ -282,10 +354,10 @@ namespace Cts.Analysis
             set.Add(name);
         }
 
-        void Site(string caller, string name, Section section, Match match)
+        void Site(string caller, string name, int offset, string text)
         {
             if (!Sites.TryGetValue(caller, out var list)) Sites[caller] = list = new List<Tuple<string, int, string>>();
-            list.Add(Tuple.Create(name, section.At(match.Index), match.Value));
+            list.Add(Tuple.Create(name, offset, text));
         }
     }
 }

@@ -8,7 +8,7 @@ namespace Cts.Analysis.Rules
     // values.
     internal sealed class CTS0102 : Rule
     {
-        internal CTS0102() : base("CTS0102", "Global written from several tasks", Analysis.Severity.Suspicious, "Concurrency", "A global variable is assigned by code that two or more tasks run.", Analysis.Kinds.Gvl, Analysis.Kinds.GvlPersistent)
+        internal CTS0102() : base("CTS0102", "Global written from several tasks", Analysis.Severity.Suspicious, "Concurrency", "A global variable is assigned by code that two or more tasks run.", Analysis.Kinds.Gvl, Analysis.Kinds.GvlPersistent, Analysis.Kinds.Program)
         {
             Requires = new[] { Needs.Declarations, Needs.ExecutionGraph };
         }

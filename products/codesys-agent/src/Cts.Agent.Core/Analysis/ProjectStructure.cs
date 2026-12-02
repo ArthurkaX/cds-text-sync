@@ -58,7 +58,6 @@ namespace Cts.Analysis
     {
         static readonly Regex TypeName = new Regex(@"^(?:\s*(?:ARRAY\s*\[[^\]]*\]\s*OF|POINTER\s+TO|REFERENCE\s+TO)\s+)*\s*(?<name>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)", RegexOptions.IgnoreCase);
         static readonly Regex Heritage = new Regex(@"\b(?:EXTENDS|IMPLEMENTS)\s+(?<names>[A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*)", RegexOptions.IgnoreCase);
-        static readonly Regex ProgramMember = new Regex(@"\b(?<program>[A-Za-z_]\w*)\s*\.\s*(?<member>[A-Za-z_]\w*)");
         static readonly HashSet<string> TypeKinds = new HashSet<string> { Kinds.FunctionBlock, Kinds.Interface, Kinds.Struct, Kinds.Enum, Kinds.Union, Kinds.Alias };
 
         readonly List<string> _applications;
@@ -91,20 +90,10 @@ namespace Cts.Analysis
             {
                 foreach (var site in graph.CallSites(unit))
                     if (units.TryGetValue(site.Item1, out var callee)) Add(snapshot, unit, callee, FolderReference.Call, callee.Display(), site.Item2);
-                foreach (var access in globals.AccessesFor(unit)) Add(snapshot, unit, access.Global, FolderReference.Global, Snapshot.LastSegment(access.Global.QualifiedName) + "." + access.Member.Name, access.Offset);
-                // PROG.x, PROG.fbAxis(), PROG.fbAxis.Stop(): another program's variable.
-                if (Kinds.IsCallable(unit.Kind) && !unit.Body.IsEmpty)
-                {
-                    var locals = new HashSet<string>(snapshot.MembersSeenBy(unit).Select(member => member.Name), StringComparer.OrdinalIgnoreCase);
-                    var text = unit.Body.Text;
-                    foreach (Match match in ProgramMember.Matches(text))
-                    {
-                        if (StBlocks.Before(text, match.Index) == '.' || locals.Contains(match.Groups["program"].Value)) continue;
-                        var programs = snapshot.ByName(match.Groups["program"].Value).Where(found => found.Kind == Kinds.Program).ToList();
-                        var member = programs.Count == 1 ? programs[0].Members().FirstOrDefault(each => each.Name.Equals(match.Groups["member"].Value, StringComparison.OrdinalIgnoreCase)) : null;
-                        if (member != null) Add(snapshot, unit, programs[0], FolderReference.Variable, programs[0].Display() + "." + member.Name, unit.Body.At(match.Index));
-                    }
-                }
+                // GVL.x, and PROG.x, PROG.fbAxis(), PROG.fbAxis.Stop(): another program's variable.
+                foreach (var access in globals.AccessesFor(unit))
+                    if (access.Global.Kind == Kinds.Program) Add(snapshot, unit, access.Global, FolderReference.Variable, access.Global.Display() + "." + access.Member.Name, access.Offset);
+                    else Add(snapshot, unit, access.Global, FolderReference.Global, Snapshot.LastSegment(access.Global.QualifiedName) + "." + access.Member.Name, access.Offset);
                 void Typed(string text, int offset)
                 {
                     var type = Resolve(snapshot, TypeName.Match(text ?? "").Groups["name"].Value);

@@ -11,7 +11,8 @@ many times (option `many`, 10 by default). A folder here is the one right
 below the application, with all its subfolders; an object in the application
 itself belongs to no folder. A reference is one of:
 
-- a call of a function, a program, or a block's method or action;
+- a call of a function, a program, or a block's method or action, and a
+  property read or written;
 - a global variable used;
 - a program's variable used from outside the program: `PRG_Main.nCount`,
   `PRG_Main.fbAxis()`, `PRG_Main.fbAxis.Stop()`;

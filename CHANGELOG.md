@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+### Unreleased
+
+- CTS0102 and CTS0103 now cover a program's variables, not only GVLs: one written as `PRG_Main.nSpeed` from another task's code, or in the program's own code (where `nSpeed` alone names it, in its methods and actions too, unless one declares its own), counts for that task; a program's `VAR_TEMP` does not.
+- A property used through an instance (`fbAxis.P_Speed := 5`, `n := fbAxis.P_Speed`), through `THIS^` or by its name in its block runs its `SET` or `GET` in the task of that code: what the accessor writes and reads counts there, through the instance's `VAR_IN_OUT` too. A property's use is also a reference for CTS0107 and a call in the call graph.
+- A method's own variable named like its block's `VAR_IN_OUT` is no longer taken for what the instance was given, a method the block's code calls on another instance of its type (`fbOther.Clear()`) no longer counts as one of its own, and an instance inside a structure (`stLine.fbFill.Clear()`) reaches what it was given.
+
 ### Version 4.1.5 (2026-12-02)
 
 _What changes against 4.1.4. Run the installer line again. `cts analyze` reports six new rules; a CI step that fails on `suspicious` may stop on them the first time: look at what they name, or keep the old state with `cts analyze baseline create`._

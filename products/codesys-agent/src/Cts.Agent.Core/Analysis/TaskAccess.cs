@@ -59,7 +59,8 @@ namespace Cts.Analysis
         internal VarMember Member;
         internal readonly Dictionary<PlcTask, List<GlobalAccess>> ByTask = new Dictionary<PlcTask, List<GlobalAccess>>();
 
-        internal string Path => Snapshot.LastSegment(Gvl.QualifiedName) + "." + Member.Name;
+        // A program by the name code calls it, MAIN in a file named MAIN__1a2b3c4d.
+        internal string Path => (Gvl.Kind == Kinds.Program && Gvl.Header.Success ? Gvl.Header.Groups["name"].Value : Snapshot.LastSegment(Gvl.QualifiedName)) + "." + Member.Name;
         internal IEnumerable<PlcTask> Writers => With(access => access.Write);
 
         // The tasks with an access that matches, the most urgent first.
@@ -521,48 +522,6 @@ namespace Cts.Analysis
 
         Unit Program(Unit unit) => unit.Kind == Kinds.Program ? unit : _snapshot.InstanceOwner(unit);
 
-        static readonly Regex Call = new Regex(@"(?<![\w.])(?<first>[A-Za-z_]\w*)(?:\s*\.\s*(?<second>[A-Za-z_]\w*))?(?:\s*\.\s*[A-Za-z_]\w*)?(?=\s*\()");
-
-        // Each program by name, with the members that may be block instances.
-        Dictionary<string, Tuple<Unit, Dictionary<string, VarMember>>> _instances;
-
-        // Calls of a block instance a program declares, as accesses of the
-        // program's variable: PROG.fbInst(...) or PROG.fbInst.Method() from
-        // any code, fbInst(...) from the program's own body, its actions and
-        // methods. The instance is one, whichever task makes the call.
-        IEnumerable<GlobalAccess> Instances(Unit unit)
-        {
-            if (_instances == null)
-            {
-                var blocks = ProjectLookup.FunctionBlockTypes(_snapshot.Units);
-                _instances = new Dictionary<string, Tuple<Unit, Dictionary<string, VarMember>>>(StringComparer.OrdinalIgnoreCase);
-                foreach (var program in _snapshot.Units.Where(each => each.Kind == Kinds.Program))
-                {
-                    var members = new Dictionary<string, VarMember>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var member in program.Members().Where(member => member.Name.Length > 0 && MayBeBlock(member.Type, blocks))) members[member.Name] = member;
-                    _instances[program.Header.Success ? program.Header.Groups["name"].Value : Snapshot.LastSegment(program.QualifiedName)] = Tuple.Create(program, members);
-                }
-            }
-            var own = _instances.Values.FirstOrDefault(each => each.Item1 == Program(unit));
-            // A variable of the code's own, or of its block, hides a program
-            // of that name; a method's own hides the program's instance.
-            var seen = new HashSet<string>(_snapshot.MembersSeenBy(unit).Select(member => member.Name), StringComparer.OrdinalIgnoreCase);
-            var mine = new HashSet<string>(unit == own?.Item1 ? Enumerable.Empty<string>() : unit.Members().Select(member => member.Name), StringComparer.OrdinalIgnoreCase);
-            foreach (Match call in Call.Matches(unit.Body.Text))
-            {
-                var first = call.Groups["first"].Value;
-                var second = call.Groups["second"].Value;
-                var program = second.Length > 0 && !seen.Contains(first) && _instances.TryGetValue(first, out var named) && named.Item2.ContainsKey(second) ? named : null;
-                var member = program != null ? program.Item2[second] : own != null && !mine.Contains(first) && own.Item2.TryGetValue(first, out var bare) ? bare : null;
-                if (member == null) continue;
-                yield return new GlobalAccess
-                {
-                    Unit = unit, Global = (program ?? own).Item1, Member = member, Target = Regex.Replace(call.Value, @"\s+", ""), Field = "",
-                    Offset = unit.Body.At(call.Index), EndOffset = unit.Body.At(call.Index + call.Length), Confidence = "high",
-                };
-            }
-        }
-
         // Whether a variable of the type may be a block instance: a block of
         // the project or a standard one, or a type the project does not
         // declare (a library's, NBS.TCP_Client): a call then tells.
@@ -687,9 +646,9 @@ namespace Cts.Analysis
             return at < text.Length && text[at] == '(';
         }
 
-        // The globals and program instances the unit's code reaches.
+        // The globals and program variables the unit's code reaches.
         List<GlobalAccess> Accesses(Unit unit) =>
-            _accesses.TryGetValue(unit, out var known) ? known : _accesses[unit] = _globals.AccessesFor(unit).Concat(Instances(unit)).ToList();
+            _accesses.TryGetValue(unit, out var known) ? known : _accesses[unit] = _globals.AccessesFor(unit);
 
         List<SharedGlobal> Share()
         {

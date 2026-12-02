@@ -77,6 +77,9 @@ namespace Cts.Analysis
         readonly Dictionary<string, Tuple<Unit, VarMember>> _qualified = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Tuple<Unit, VarMember>> _bare = new Dictionary<string, Tuple<Unit, VarMember>>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> _ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // The programs by the name code calls them, several when
+        // applications each have one of that name.
+        readonly Dictionary<string, List<Unit>> _programs = new Dictionary<string, List<Unit>>(StringComparer.OrdinalIgnoreCase);
         readonly Snapshot _snapshot;
         readonly ExecutionGraph _graph;
         // What a callee does with a VAR_IN_OUT, by its id and the parameter.
@@ -95,17 +98,68 @@ namespace Cts.Analysis
                     if (_bare.TryGetValue(member.Name, out var known) && known.Item1.Id != unit.Id) _ambiguous.Add(member.Name);
                     else _bare[member.Name] = Tuple.Create(unit, member);
                 }
+            foreach (var program in snapshot.Units.Where(unit => unit.Kind == Kinds.Program))
+            {
+                var name = program.Header.Success ? program.Header.Groups["name"].Value : Snapshot.LastSegment(program.QualifiedName);
+                if (!_programs.TryGetValue(name, out var list)) _programs[name] = list = new List<Unit>();
+                list.Add(program);
+            }
         }
 
-        // The global a path starts with: GVL.x(.member), else a bare x(.member).
-        // *used*: how many parts name it (GVL.x 2, x 1).
-        Tuple<Unit, VarMember> Resolve(string[] parts, HashSet<string> locals, out bool qualified, out int used)
+        // A program's variables live as long as a global's, and any code
+        // reaches them: PROG.x from anywhere, x from the program's own body,
+        // actions, methods and accessors. Its VAR_TEMP is made anew on each
+        // call and a VAR_IN_OUT is another's variable.
+        static VarMember Kept(Unit program, string name) => program.Members()
+            .FirstOrDefault(member => member.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && member.Scope != "VAR_TEMP" && member.Scope != "VAR_IN_OUT");
+
+        // The program whose variables the unit's code names bare: the
+        // program itself, or the one its method, action or accessor
+        // belongs to.
+        Unit Home(Unit unit)
         {
-            qualified = false;
+            var home = unit.Kind == Kinds.Program ? unit : _snapshot.InstanceOwner(unit);
+            return home?.Kind == Kinds.Program ? home : null;
+        }
+
+        // The program a name calls from the unit: of several of that name,
+        // the one whose file lies nearest, in the unit's application.
+        Unit Program(Unit unit, string name)
+        {
+            if (!_programs.TryGetValue(name, out var programs)) return null;
+            int Shared(Unit program)
+            {
+                var a = program.SourcePath.Split('/');
+                var b = unit.SourcePath.Split('/');
+                var count = 0;
+                while (count < Math.Min(a.Length, b.Length) - 1 && a[count].Equals(b[count], StringComparison.OrdinalIgnoreCase)) count++;
+                return count;
+            }
+            return programs.OrderByDescending(Shared).First();
+        }
+
+        // The global a path in the unit's code starts with: GVL.x(.member),
+        // PROG.x(.member), a bare x(.member) of the unit's program, else of
+        // a GVL. *used*: how many parts name it (GVL.x 2, x 1).
+        Tuple<Unit, VarMember> Resolve(Unit unit, string[] parts, out bool qualified, out int used)
+        {
+            qualified = true;
             used = 1;
-            if (locals.Contains(parts[0])) return null;
+            var home = Home(unit);
+            // A method's own variable hides its program's.
+            var hidden = unit != home && unit.Members().Any(member => member.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase));
+            if (home != null && !hidden && home.Members().Any(member => member.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase)))
+            {
+                var own = Kept(home, parts[0]);
+                return own == null ? null : Tuple.Create(home, own);
+            }
+            if (Locals(unit).Contains(parts[0])) return null;
             for (var count = parts.Length; count > 1; count--)
-                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) { qualified = true; used = count; return found; }
+                if (_qualified.TryGetValue(string.Join(".", parts.Take(count)), out var found)) { used = count; return found; }
+            var program = parts.Length > 1 ? Program(unit, parts[0]) : null;
+            var member = program == null ? null : Kept(program, parts[1]);
+            if (member != null) { used = 2; return Tuple.Create(program, member); }
+            qualified = false;
             return _ambiguous.Contains(parts[0]) ? null : _bare.TryGetValue(parts[0], out var bare) ? bare : null;
         }
 
@@ -176,13 +230,12 @@ namespace Cts.Analysis
             var found = new List<GlobalAccess>();
             if (!Kinds.IsCallable(unit.Kind) || unit.Body.IsEmpty) return found;
             var section = unit.Body;
-            var locals = Locals(unit);
             var text = section.Text;
             var handed = _graph.InOut(unit).ToList();
             var once = Once(unit);
             foreach (var path in Paths(text))
             {
-                var resolved = Resolve(path.Parts, locals, out var qualified, out var used);
+                var resolved = Resolve(unit, path.Parts, out var qualified, out var used);
                 if (resolved == null) continue;
                 GlobalAccess Access(string field, bool write) => new GlobalAccess
                 {
@@ -223,7 +276,7 @@ namespace Cts.Analysis
             foreach (var call in _graph.InstanceCalls(unit))
                 foreach (var bound in Bound(unit, call, new List<string>(), out _))
                 {
-                    var resolved = Resolve(bound.Item2.Parts, Locals(bound.Item1), out var qualified, out var used);
+                    var resolved = Resolve(bound.Item1, bound.Item2.Parts, out var qualified, out var used);
                     if (resolved == null) continue;
                     var field = Below(bound.Item1.Body.Text, bound.Item2, used);
                     found.AddRange(Reached(bound.Item3).Select(part => Through(new GlobalAccess
@@ -236,7 +289,9 @@ namespace Cts.Analysis
         }
 
         // A method's or action's names include its block's or program's own.
-        HashSet<string> Locals(Unit unit) => new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+        HashSet<string> Locals(Unit unit) => _locals.TryGetValue(unit, out var known) ? known
+            : _locals[unit] = new HashSet<string>(_snapshot.MembersSeenBy(unit).Where(m => m.Name.Length > 0).Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<Unit, HashSet<string>> _locals = new Dictionary<Unit, HashSet<string>>();
 
         // The parts of a parameter a use reaches, each once: those written
         // (true), then those only read.
@@ -273,6 +328,8 @@ namespace Cts.Analysis
             if (instance == null) return found;
             foreach (var parameter in _snapshot.InstanceOwner(call.Member).VarBlocks.Where(block => block.Scope == "VAR_IN_OUT").SelectMany(block => block.Members).Where(member => member.Name.Length > 0))
             {
+                // A method's own variable of that name hides the block's.
+                if (call.Member.Members().Any(member => member.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase))) continue;
                 if (!Bindings.TryGetValue(instance + "\n" + ExecutionGraph.Key(parameter.Name), out var given)) continue;
                 var use = Uses(call.Member, parameter.Name, walking, out var reached);
                 back = Math.Min(back, reached);
@@ -302,10 +359,10 @@ namespace Cts.Analysis
             return bindings;
         }
 
-        // The instance a path names, as the program, block or GVL that
-        // declares its last part and that part: "prg_main.fbaxis", and
-        // "fb_line.fbfill" for the one in every FB_Line; null when the path
-        // names no variable of the project.
+        // The instance a path names, as the program, block, structure or
+        // GVL that declares its last part and that part: "prg_main.fbaxis",
+        // and "fb_line.fbfill" for the one in every FB_Line; null when the
+        // path names no variable of the project.
         string Instance(Unit unit, string path)
         {
             var parts = path.Split('.');
@@ -328,21 +385,22 @@ namespace Cts.Analysis
             }
             else
             {
-                var global = Resolve(parts, new HashSet<string>(), out _, out next);
+                var global = Resolve(unit, parts, out _, out next);
                 holder = global?.Item1;
                 member = global?.Item2;
             }
-            for (; member != null && next < parts.Length; next++)
+            var found = member == null ? null : Tuple.Create(member.Name, member.Type);
+            for (; found != null && next < parts.Length; next++)
             {
-                holder = _snapshot.ByName(Snapshot.LastSegment(member.Type.Trim())).FirstOrDefault(each => each.Kind == Kinds.FunctionBlock);
-                member = holder?.Members().FirstOrDefault(each => Named(each, next));
+                holder = _snapshot.ByName(Snapshot.LastSegment(found.Item2.Trim())).FirstOrDefault(each => each.Kind == Kinds.FunctionBlock || each.Kind == Kinds.Struct);
+                found = holder == null ? null : Snapshot.Fields(holder).FirstOrDefault(each => each.Item1.Equals(parts[next], StringComparison.OrdinalIgnoreCase));
             }
-            return member == null ? null : ExecutionGraph.Key(holder.QualifiedName + "." + member.Name);
+            return found == null ? null : ExecutionGraph.Key(holder.QualifiedName + "." + found.Item1);
         }
 
         // A variable path in implementation text: its names, where it
         // starts, where the names end and where its selectors do.
-        sealed class NamedPath
+        internal sealed class NamedPath
         {
             internal string[] Parts;
             internal int Start, End, Selectors;
@@ -351,7 +409,7 @@ namespace Cts.Analysis
         // Each path the text names that may be a variable: not a field of
         // something else (a[i].x, p^.x) and not an argument's name
         // (fb(x := 1), fb(Q => y)).
-        static IEnumerable<NamedPath> Paths(string text)
+        internal static IEnumerable<NamedPath> Paths(string text)
         {
             foreach (Match match in PathName.Matches(text))
             {
@@ -519,23 +577,22 @@ namespace Cts.Analysis
         // instance runs in the task of that call.
         Use Uses(Unit callee, string parameter) => Uses(callee, parameter, new List<string>(), out _);
 
-        // Callee and the methods and actions of its block it calls, however
-        // deep, that name the parameter as it does.
+        // Callee and the methods and actions of its block it calls on its
+        // own instance, however deep, that name the parameter as it does.
         List<Unit> Code(Unit callee, string parameter)
         {
             var block = callee.Kind == Kinds.FunctionBlock ? callee : _snapshot.InstanceOwner(callee);
             var code = new List<Unit> { callee };
-            var queue = new Queue<string>(new[] { ExecutionGraph.Key(callee.QualifiedName) });
-            var seen = new HashSet<string>(queue, StringComparer.Ordinal);
+            var queue = new Queue<Unit>(code);
+            var seen = new HashSet<Unit>(code);
             while (queue.Count > 0)
-                if (_graph.Calls.TryGetValue(queue.Dequeue(), out var callees))
-                    foreach (var key in callees.Where(seen.Add))
-                    {
-                        var next = _snapshot.ByName(key).FirstOrDefault(each => Kinds.IsCallable(each.Kind) && block != null && _snapshot.InstanceOwner(each) == block);
-                        if (next == null) continue;
-                        if (Sees(next, callee, parameter)) code.Add(next);
-                        queue.Enqueue(key);
-                    }
+                foreach (var key in _graph.OwnCalls(queue.Dequeue()))
+                {
+                    var next = _snapshot.ByName(key).FirstOrDefault(each => Kinds.IsCallable(each.Kind) && block != null && _snapshot.InstanceOwner(each) == block);
+                    if (next == null || !seen.Add(next)) continue;
+                    if (Sees(next, callee, parameter)) code.Add(next);
+                    queue.Enqueue(next);
+                }
             return code;
         }
 
