@@ -215,11 +215,9 @@ namespace Cts.Analysis
             var text = section.Text;
             var handed = _graph.InOut(unit).ToList();
             var once = Once(unit);
-            foreach (var named in Paths(text))
+            foreach (var path in Variables(text))
             {
-                // THIS^.x in a program's code names the program's x.
-                var path = Past(text, named) ?? named;
-                var resolved = Resolve(unit, path.Parts, path != named, out var qualified, out var used);
+                var resolved = Resolve(unit, path.Parts, path.Self, out var qualified, out var used);
                 if (resolved == null) continue;
                 GlobalAccess Access(string field, bool write) => new GlobalAccess
                 {
@@ -261,7 +259,7 @@ namespace Cts.Analysis
             foreach (var call in _graph.InstanceCalls(unit))
                 foreach (var bound in Bound(unit, call, new List<string>(), out _))
                 {
-                    var resolved = Resolve(bound.Item1, bound.Item2.Parts, false, out var qualified, out var used);
+                    var resolved = Resolve(bound.Item1, bound.Item2.Parts, bound.Item2.Self, out var qualified, out var used);
                     if (resolved == null) continue;
                     var field = Below(bound.Item1.Body.Text, bound.Item2, used);
                     found.AddRange(Reached(bound.Item3).Select(part => Through(new GlobalAccess
@@ -349,7 +347,7 @@ namespace Cts.Analysis
                 foreach (var argument in _graph.InOut(unit).Where(argument => argument.Callee.Kind == Kinds.FunctionBlock))
                 {
                     var instance = Instance(unit, argument.Instance);
-                    var path = Paths(unit.Body.Text).FirstOrDefault(each => each.Start == argument.Start && each.Selectors == argument.End);
+                    var path = Variables(unit.Body.Text).FirstOrDefault(each => each.Start == argument.Start && each.Selectors == argument.End);
                     if (instance.Count == 0 || path == null) continue;
                     foreach (var key in instance.Select(each => each + "\n" + ExecutionGraph.Key(argument.Parameter)))
                     {
@@ -406,11 +404,13 @@ namespace Cts.Analysis
         }
 
         // A variable path in implementation text: its names, where it
-        // starts, where the names end and where its selectors do.
+        // starts, where the names end and where its selectors do; *Self*
+        // past THIS^ or SUPER^.
         internal sealed class NamedPath
         {
             internal string[] Parts;
             internal int Start, End, Selectors;
+            internal bool Self;
         }
 
         // Each path the text names that may be a variable: not a field of
@@ -438,8 +438,13 @@ namespace Cts.Analysis
             if (after == null || !after.Success) return null;
             var names = after.Groups["names"];
             var end = names.Index + names.Length;
-            return new NamedPath { Parts = Regex.Split(names.Value, @"\s*\.\s*"), Start = names.Index, End = end, Selectors = StBlocks.SelectorsEnd(text, end) };
+            return new NamedPath { Parts = Regex.Split(names.Value, @"\s*\.\s*"), Start = names.Index, End = end, Selectors = StBlocks.SelectorsEnd(text, end), Self = true };
         }
+
+        // Each path the code names a variable by, THIS^.x as x: in a
+        // program's code the program's, in a block's its own, also a
+        // VAR_IN_OUT that binds the caller's variable.
+        static IEnumerable<NamedPath> Variables(string text) => Paths(text).Select(path => Past(text, path) ?? path);
 
         static readonly Regex Literal = new Regex(@"\G\s*:=\s*(?<value>(?:[A-Z_]\w*#)?(?:TRUE|FALSE|[+-]?\d[\d_]*(?:\.[\d_]+)?(?:E[+-]?\d+)?|\d+#[0-9A-F_]+))\s*;", RegexOptions.IgnoreCase);
 
@@ -650,7 +655,7 @@ namespace Cts.Analysis
             {
                 var text = unit.Body.Text;
                 var handed = _graph.InOut(unit).ToList();
-                foreach (var path in Paths(text).Where(each => each.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase)))
+                foreach (var path in Variables(text).Where(each => each.Parts[0].Equals(parameter, StringComparison.OrdinalIgnoreCase)))
                 {
                     var below = Below(text, path, 1);
                     var argument = handed.FirstOrDefault(each => each.Start == path.Start && each.End == path.Selectors);

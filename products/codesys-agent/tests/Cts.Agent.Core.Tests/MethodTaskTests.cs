@@ -12,14 +12,14 @@ namespace Cts.Agent.Tests
     // given is that task's access, not the task's that calls the instance.
     public class MethodTaskTests
     {
-        static List<string> Find(Dictionary<string, string> files)
+        static List<string> Find(Dictionary<string, string> files, string rule = "CTS0102")
         {
             var root = Path.Combine(Path.GetTempPath(), "cts-method-task-" + Guid.NewGuid().ToString("N"));
             try
             {
                 AnalyzeTests.WriteTask(root, "TaskFast", 1, new[] { "Fast" });
                 AnalyzeTests.WriteTask(root, "TaskSlow", 2, new[] { "Slow" });
-                var active = RuleCatalog.All.Single(each => each.Id == "CTS0102");
+                var active = RuleCatalog.All.Single(each => each.Id == rule);
                 var context = new RuleContext(Snapshot.Build(root, files).Built(), new AnalyzeConfig()) { Active = active };
                 return active.Check(context).Select(finding => finding.Message).ToList();
             }
@@ -95,6 +95,67 @@ namespace Cts.Agent.Tests
             Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find(files)));
             files["Slow.st"] = files["Slow.st"].Replace("Fast.line.Reset();", "");
             Assert.Empty(Find(files));
+        }
+
+        const string Show = "FUNCTION_BLOCK FB_Show\nVAR_IN_OUT\n    st : ST_Pos;\nEND_VAR\n// --- implementation ---\nEND_FUNCTION_BLOCK\n\n"
+            + "METHOD Sum : INT\n// --- implementation ---\nSum := st.x + st.y;\nEND_METHOD\n";
+
+        static readonly (string, string) Position = ("ST_Pos.st", "TYPE ST_Pos :\nSTRUCT\n    x : INT;\n    y : INT;\nEND_STRUCT\nEND_TYPE\n");
+
+        static readonly (string, string) Sums = ("GVL.st", "VAR_GLOBAL\n    stPos : ST_Pos;\n    nSum : INT;\nEND_VAR\n");
+
+        [Fact]
+        public void A_variable_handed_through_this_to_a_var_in_out_is_reached_through_it()
+        {
+            // A program's method binds the instance; another task calls its method.
+            const string vars = "    aLocal : ARRAY[0..9] OF INT;\n    fb : FB_Fill;\n";
+            const string load = "aLocal[0] := 1;\nLoad();\nEND_PROGRAM\n\nMETHOD Load\n// --- implementation ---\nfb(aBuf := THIS^.aLocal);\nEND_METHOD\n";
+            Assert.Contains("'Fast.aLocal' is written by 2 tasks", Assert.Single(Find(Files(vars, load, "Fast.fb.Clear();\n"))));
+            Assert.Empty(Find(Files(vars, load, "")));
+            // Handed to a method's own VAR_IN_OUT, in the task that calls the method.
+            var put = ("FB_Fill.st", Fill + "\n\nMETHOD Put\nVAR_IN_OUT\n    aDst : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\naDst[0] := 0;\nEND_METHOD\n");
+            var files = Files(vars, load.Replace("fb(aBuf := THIS^.aLocal);", "fb.Put(aDst := THIS^.aLocal);"), "Fast.Load();\n", put);
+            Assert.Contains("'Fast.aLocal' is written by 2 tasks", Assert.Single(Find(files)));
+            files["Slow.st"] = files["Slow.st"].Replace("Fast.Load();", "");
+            Assert.Empty(Find(files));
+            // Read so by another task, a structure the program writes is torn.
+            var show = Files("    stPos : ST_Pos;\n    fb : FB_Show;\n", "stPos.x := stPos.x + 1;\nstPos.y := stPos.y + 1;\nBind();\nEND_PROGRAM\n\nMETHOD Bind\n// --- implementation ---\nfb(st := THIS^.stPos);\nEND_METHOD\n",
+                "GVL.nSum := Fast.fb.Sum();\n", ("FB_Show.st", Show), Position, Sums);
+            Assert.Contains("read by 'TaskSlow'", Assert.Single(Find(show, "CTS0103")));
+            show["Slow.st"] = show["Slow.st"].Replace("GVL.nSum := Fast.fb.Sum();", "");
+            Assert.Empty(Find(show, "CTS0103"));
+        }
+
+        [Fact]
+        public void A_block_that_hands_its_var_in_out_on_through_this_reaches_it_through_the_inner_method()
+        {
+            const string line = "FUNCTION_BLOCK FB_Line\nVAR_IN_OUT\n    ioBuf : ARRAY[0..9] OF INT;\nEND_VAR\nVAR\n    fbFill : FB_Fill;\nEND_VAR\n// --- implementation ---\nfbFill(aBuf := THIS^.ioBuf);\nEND_FUNCTION_BLOCK\n\n"
+                + "METHOD Reset\n// --- implementation ---\nfbFill.Clear();\nEND_METHOD\n";
+            var files = Files("    line : FB_Line;\n", "line(ioBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n", "Fast.line.Reset();\n", ("FB_Line.st", line));
+            Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find(files)));
+            files["Slow.st"] = files["Slow.st"].Replace("Fast.line.Reset();", "");
+            Assert.Empty(Find(files));
+            // Handed to a function, which writes it in the task that runs the block.
+            var clear = ("F_Clear.st", "FUNCTION F_Clear : BOOL\nVAR_IN_OUT\n    a : ARRAY[0..9] OF INT;\nEND_VAR\n// --- implementation ---\na[0] := 0;\nEND_FUNCTION\n");
+            files = Files("    line : FB_Line;\n", "line(ioBuf := GVL.aBuf);\n", "GVL.aBuf[0] := 1;\n", ("FB_Line.st", line.Replace("fbFill(aBuf := THIS^.ioBuf);", "F_Clear(a := THIS^.ioBuf);")), clear);
+            Assert.Contains("'TaskFast' (Fast) and 'TaskSlow' (Slow)", Assert.Single(Find(files)));
+            files["Slow.st"] = files["Slow.st"].Replace("GVL.aBuf[0] := 1;", "");
+            Assert.Empty(Find(files));
+        }
+
+        [Fact]
+        public void A_var_in_out_named_through_this_in_a_method_is_what_the_caller_bound()
+        {
+            var files = Files("    fb : FB_Fill;\n", "fb(aBuf := GVL.aBuf);\nGVL.aBuf[0] := 1;\n", "Fast.fb.Clear();\n", ("FB_Fill.st", Fill.Replace("aBuf[0] := 0;", "THIS^.aBuf[0] := 0;")));
+            Assert.Contains("'TaskSlow' (Slow)", Assert.Single(Find(files)));
+            files["Slow.st"] = files["Slow.st"].Replace("Fast.fb.Clear();", "");
+            Assert.Empty(Find(files));
+            // Read so by another task, a structure the caller writes is torn.
+            var show = Files("    fb : FB_Show;\n", "fb(st := GVL.stPos);\nGVL.stPos.x := GVL.stPos.x + 1;\nGVL.stPos.y := GVL.stPos.y + 1;\n", "GVL.nSum := Fast.fb.Sum();\n",
+                ("FB_Show.st", Show.Replace("Sum := st.x + st.y;", "Sum := THIS^.st.x + THIS^.st.y;")), Position, Sums);
+            Assert.Contains("read by 'TaskSlow'", Assert.Single(Find(show, "CTS0103")));
+            show["Slow.st"] = show["Slow.st"].Replace("GVL.nSum := Fast.fb.Sum();", "");
+            Assert.Empty(Find(show, "CTS0103"));
         }
     }
 }

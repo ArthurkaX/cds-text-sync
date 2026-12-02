@@ -128,7 +128,7 @@ namespace Cts.Analysis
                     var value = named.Success ? named.Groups["value"].Value.TrimEnd() : argument;
                     var variable = Variable(value);
                     if (parameter != null && parameter.Item2 && variable != null)
-                        yield return new InOutArgument { Callee = callee, Parameter = parameter.Item1, Constant = parameter.Item3, Name = variable, Instance = Called(site.Item3), Start = start, End = start + value.Length };
+                        yield return new InOutArgument { Callee = callee, Parameter = parameter.Item1, Constant = parameter.Item3, Name = variable.Parts[0], Instance = Called(site.Item3), Start = start + variable.Start, End = start + value.Length };
                 }
             }
         }
@@ -170,12 +170,15 @@ namespace Cts.Analysis
         static string Called(string call) => Regex.Replace(call.TrimEnd('('), @"\s+", "");
 
         // The variable a value is, whole or a member or element of one,
-        // however its indexes nest (a[b[i]].x), else null: an expression,
-        // or what a pointer points to.
-        static string Variable(string value)
+        // however its indexes nest (a[b[i]].x), THIS^.x as x: its path, else
+        // null: an expression, or what a pointer points to.
+        static GlobalAccessIndex.NamedPath Variable(string value)
         {
             var name = Name.Match(value);
-            return name.Success && StBlocks.SelectorsEnd(value, name.Length) == value.Length && value.IndexOf('^') < 0 ? name.Value : null;
+            if (!name.Success) return null;
+            var path = new GlobalAccessIndex.NamedPath { Parts = new[] { name.Value }, End = name.Length, Selectors = StBlocks.SelectorsEnd(value, name.Length) };
+            path = GlobalAccessIndex.Past(value, path) ?? path;
+            return path.Selectors == value.Length && value.IndexOf('^', path.Start) < 0 ? path : null;
         }
 
         string ResolveType(string name) => Resolve(name) ?? (_names.TryGetValue(Short(name), out var set) && set.Count == 1 ? set.First() : null);
