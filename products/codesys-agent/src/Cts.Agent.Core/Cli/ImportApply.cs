@@ -10,7 +10,7 @@ namespace Cts.Cli
     internal static partial class ImportCommand
     {
         // Applies the planned changes to the IDE and disk.
-        sealed class ImportApply
+        sealed partial class ImportApply
         {
             readonly CliCall _call;
             readonly ImportWork _work;
@@ -515,7 +515,8 @@ namespace Cts.Cli
                 var ideNativeFiles = (_work.Syncing
                     ? _work.NativeRecords.Concat(_work.FolderRecords).Where(record => record.Category == "ide_changed" && !string.IsNullOrEmpty(record.Guid))
                     : Enumerable.Empty<CompareRecord>())
-                    .Concat(_work.NativeIdeTaken).Select(record => new IdeFile { Guid = record.Guid, Path = record.Path, Csv = record.Path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) }).ToList();
+                    .Concat(_work.NativeIdeTaken).Select(record => new IdeFile { Guid = record.Guid, Path = record.Path, Csv = record.Path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase),
+                        Settings = _work.SettingsFiles.ContainsKey(record.Path) }).ToList();
                 if (_work.Syncing)
                     ideNativeFiles.AddRange(_work.CsvRecords.Where(record => record.Category == "ide_changed" && !string.IsNullOrEmpty(record.Guid))
                         .Select(record => new IdeFile { Guid = record.Guid, Path = record.Path, Csv = true }));
@@ -524,6 +525,7 @@ namespace Cts.Cli
                     .Concat(landedLists.Where(item => item.Group == null || item.XmlPath != null)
                         .Select(item => new IdeFile { Guid = item.Guid, Path = item.XmlPath ?? Path.ChangeExtension(item.Path, ".xml") }))
                     .Concat(landedLists.Select(item => new IdeFile { Guid = item.Group ?? item.Guid, Path = item.Path, Csv = true }))
+                    .Concat(_settingsLanded.Where(write => !unappliedGuids.Contains(write.Guid)).Select(write => new IdeFile { Guid = write.Guid, Path = write.Record.Path, Settings = true }))
                     .ToList();
                 // A folder the import made gets its file as export writes it, so the next export adds none;
                 // a file already there (a renamed folder's) still names the old folder's guid and name.
@@ -553,6 +555,7 @@ namespace Cts.Cli
                     .Concat(_work.Deleted.Select(record => record.Path))
                     .Concat(_work.NativeDeletes.Select(record => record.Path))
                     .Concat(_work.NativeGone.Select(record => record.Path))
+                    .Concat(_settingsLanded.Where(write => !unappliedGuids.Contains(write.Guid)).Select(write => write.Record.Path))
                     .Concat(ideNativeFiles.Select(item => item.Path))
                     .Concat(ideRemovedFiles)
                     .Concat(_work.Renames.Select(rename => rename.DeletedRecord.Path))
@@ -590,7 +593,7 @@ namespace Cts.Cli
                 if (_work.IdeNewTextObjects.Count > 0) output["to_disk"] = ((IEnumerable<string>)output["to_disk"])
                     .Concat(_work.IdeNewTextObjects.Select(item => item.Key)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 // The .xml beside a .st the IDE needs no more removes settings, not the object.
-                var ideRemoved = _work.Changed.Where(record => ComparePlanner.IdeDeleted(record) && !BesideText(record.Path, _work.View)).Select(record => record.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var ideRemoved = _work.Changed.Where(record => ComparePlanner.IdeDeleted(record) && !_work.SettingsFiles.ContainsKey(record.Path)).Select(record => record.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 if (_work.Syncing && ideRemoved.Count > 0) output["ide_removed"] = ideRemoved;
                 // What only the IDE changed stays as the IDE has it: the run names it, as compare does.
                 var ideKept = _work.Syncing || _call.Options.Params.ContainsKey("force") ? new List<IDictionary<string, object>>()
@@ -621,6 +624,7 @@ namespace Cts.Cli
                 output["created_native_objects"] = _work.CreatedFolders.Select(Path.GetFileName).Concat(_nativeWrites.Where(item => item.Created).Select(item => item.Name)).ToList();
                 output["updated_native_objects"] = _nativeWrites.Where(item => !item.Created).Select(item => item.Name).ToList();
                 output["updated_field_objects"] = _updatedFieldObjects;
+                output["updated_settings"] = _updatedSettings;
                 output["deleted_objects"] = _work.Deleted.Select(item => item.Name).Concat(_work.NativeDeletes.Select(item => item.Name)).Concat(_work.ForcedDeletedNames).Concat(_work.FolderDeletes.Select(Path.GetFileName)).ToList();
                 var createdObjects = output["created_objects"] as IList<object>;
                 if (createdObjects != null)
@@ -630,7 +634,8 @@ namespace Cts.Cli
                 if (_work.Conflicts.Count == 0 && unappliedGuids.Count == 0 && !output.ContainsKey("ide_left") && !_work.Settling) ProjectSource.Mark(_call, _work.Folder, _work.View, output);
                 if (_call.Options.Params.ContainsKey("save") && _readBack.Count == 0 && _work.Conflicts.Count == 0
                     && (_work.Writes.Count > 0 || _work.Deleted.Count > 0 || _work.ForcedDeletes.Count > 0 || _work.FolderDeletes.Count > 0 || _work.Renames.Count > 0 || _settings.Count > 0
-                        || _nativeWrites.Count > 0 || _work.NativeDeletes.Count > 0 || _work.CreatedFolders.Count > 0 || _updatedFieldObjects.Count > 0))
+                        || _nativeWrites.Count > 0 || _work.NativeDeletes.Count > 0 || _work.CreatedFolders.Count > 0 || _updatedFieldObjects.Count > 0
+                        || _updatedSettings.Count > 0))
                 {
                     try { _call.Call("project.save", new Dictionary<string, object>()); output["saved"] = true; }
                     catch (CliFailure error) when (error.Declined) { output["save_error"] = error.Message; }

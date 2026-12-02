@@ -49,9 +49,10 @@ namespace Cts.Cli
             var createdNative = Values(data, "created_native_objects");
             var updatedNative = Values(data, "updated_native_objects");
             var updatedFields = Values(data, "updated_field_objects");
+            var updatedSettings = Values(data, "updated_settings");
             var deleted = Values(data, "deleted_objects");
             var created = Values(data, "created_objects");
-            var output = new Answer().Add("text", updatedText.Count + createdText.Count + updatedFields.Count)
+            var output = new Answer().Add("text", updatedText.Count + createdText.Count + updatedFields.Count + updatedSettings.Count)
                 .Add("native", createdNative.Count + updatedNative.Count);
             if (created.Count > 0) output.Add("created", created.Count);
             if (deleted.Count > 0) output.Add("deleted", deleted.Count);
@@ -70,7 +71,7 @@ namespace Cts.Cli
             if (ideLeft.Count > 0) { output.Detail(IdeLeftLine(ideLeft, ideOlder)); output.Detail(IdeLeftNext(ideLeft, ideOlder)); }
             // A sync names the side each change came from.
             var syncing = Equals(data.ContainsKey("syncing") ? data["syncing"] : null, true);
-            foreach (var key in new[] { "created_text_objects", "updated_text_objects", "created_native_objects", "updated_field_objects", "updated_native_objects", "deleted_objects", "renamed_objects" })
+            foreach (var key in new[] { "created_text_objects", "updated_text_objects", "created_native_objects", "updated_field_objects", "updated_settings", "updated_native_objects", "deleted_objects", "renamed_objects" })
                 foreach (var item in Values(data, key)) output.Detail((syncing ? "disk -> IDE " : "") + Label(key) + " " + Name(item));
             foreach (var key in new[] { "unapplied_objects", "conflicts", "overwritten_ide_changes", "merged", "to_disk", "ide_removed", "ide_new_members" })
                 foreach (var item in Values(data, key))
@@ -120,7 +121,7 @@ namespace Cts.Cli
         static string Tag(string key, bool syncing) => key == "unapplied_objects" ? "unapplied" : key == "overwritten_ide_changes" ? "overwrote-ide" : key == "conflicts" ? "conflict"
             : key == "ide_removed" ? (syncing ? "IDE -> disk removed" : "ide-removed") : key == "ide_new_members" ? (syncing ? "IDE -> disk new-member" : "ide-new")
             : key == "to_disk" ? (syncing ? "IDE -> disk" : "to-disk") : key;
-        static string Label(string key) => key == "created_text_objects" ? "created" : key == "updated_text_objects" || key == "updated_field_objects" ? "updated" : key == "created_native_objects" ? "created-native" : key == "updated_native_objects" ? "updated-native" : key == "renamed_objects" ? "renamed" : "deleted";
+        static string Label(string key) => key == "created_text_objects" ? "created" : key == "updated_text_objects" || key == "updated_field_objects" ? "updated" : key == "created_native_objects" ? "created-native" : key == "updated_native_objects" ? "updated-native" : key == "renamed_objects" ? "renamed" : key == "updated_settings" ? "updated-settings" : "deleted";
 
         static bool IsFolderRecord(CompareRecord record) => record.Path.EndsWith("/.cds-object.xml", StringComparison.OrdinalIgnoreCase)
             && (record.Category == "added" || record.Category == "deleted" || record.Category == "ide_changed");
@@ -187,9 +188,6 @@ namespace Cts.Cli
         }
 
         static ComparePlan Plan(CliCall call) => ComparePlanner.TypedPlan(call);
-
-        static bool BesideText(string path, string view) => path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)
-            && File.Exists(Path.Combine(view, Path.ChangeExtension(path, ".st").Replace('/', Path.DirectorySeparatorChar)));
 
         internal sealed class AddedText
         {
@@ -420,6 +418,8 @@ namespace Cts.Cli
             internal string Path;
             //: The object's .csv: a text list's, or an alarm group's with its messages.
             internal bool Csv;
+            //: A text object's settings .xml, which goes when the object has no settings outside its text.
+            internal bool Settings;
         }
 
         // The files of the objects the import wrote, as `cts export` writes them
@@ -451,8 +451,13 @@ namespace Cts.Cli
                 {
                     if (!entries.TryGetValue(GuidKey(file.Guid), out var node)) continue;
                     var full = Path.Combine(view, file.Path.Replace('/', Path.DirectorySeparatorChar));
+                    if (file.Settings && !TextSettings.Outside(node.Entry))
+                    {
+                        if (File.Exists(full) && stamps.Delete(full)) written.Add(file.Path);
+                        continue;
+                    }
                     var bytes = file.Csv ? ViewExport.CsvBytes(node.Entry, entries.TryGetValue(ViewExport.AlarmMessagesGuid(node.Entry) ?? "", out var list) ? list.Entry : null)
-                        : File.Exists(Path.ChangeExtension(full, ".st")) ? ViewExport.SettingsBytes(node.Entry)
+                        : file.Settings || File.Exists(Path.ChangeExtension(full, ".st")) ? ViewExport.SettingsBytes(node.Entry)
                         : ViewExport.NativeBytes(node.Entry, TextListRows.IsTextList(node.Type) && (File.Exists(Path.ChangeExtension(full, ".csv"))
                             || files.Any(other => other.Csv && string.Equals(other.Path, Path.ChangeExtension(file.Path, ".csv"), StringComparison.OrdinalIgnoreCase))));
                     if (bytes == null) continue;

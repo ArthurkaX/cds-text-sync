@@ -13,6 +13,12 @@
 // A Library Manager swapped this way has not loaded the libraries it now
 // names (the IDE loads one when it is added in its editor): each is loaded
 // after the swap, and one that does not load is named in `libraries`.
+//
+// `objects.setproperties {guid, properties, xml?}`: only the named MetaObject
+// properties of one object, as `objects.replace` carries them, its object and
+// the rest of its MetaObject left as they are -- a text object's settings
+// `.xml` (access rights, ...), whose text the `.st` holds.  Without `xml` each
+// named property is removed.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -49,6 +55,25 @@ namespace Cts.Agent
             var libraries = LoadLibraries(guid);
             if (libraries != null) result["libraries"] = libraries;
             return result;
+        }
+
+        public Dictionary<string, object> SetProperties(string guidText, string xml, string[] properties)
+        {
+            var guid = ParseObjectGuid(guidText);
+            if (properties == null || properties.Length == 0) throw new ProtocolException(ErrorCodes.BadParams, "properties is required");
+            var documents = string.IsNullOrEmpty(xml) ? null : EntryDocuments.Parse(xml);
+            if (documents != null && documents.Guid != guid)
+                throw new ProtocolException(ErrorCodes.BadParams,
+                    "the xml is object " + Id(documents.Guid) + ", not " + Id(guid));
+            var import = documents == null ? null : ImportObjectMethod();
+            return Modify("objects.setproperties", guidText, (parsed, meta) =>
+            {
+                string name;
+                Array carried = null;
+                if (documents != null) Deserialize(import, documents, out name, out carried);
+                CarryProperties(meta, carried, properties);
+                return new Dictionary<string, object> { { "guid", Id(parsed) } };
+            });
         }
 
         // The id and `cts-source` a Project Information holds, which the disk

@@ -44,7 +44,7 @@ the IDE's snapshot (`project.export`, written per object with
 private base itself. Import reads the disk, the base and the IDE's objects
 (`objects.export`, `objects.texts`, `project.tree`), plans in `ImportPlanner`,
 and applies the plan through the agent's primitives (`objects.settext`,
-`objects.replace`, `objects.create`, `objects.import`, `objects.delete`,
+`objects.replace`, `objects.setproperties`, `objects.create`, `objects.import`, `objects.delete`,
 `objects.move`, `objects.rename`, `objects.setfield`, `project.save`). Git runs
 as a child process of `cts.exe` (`GitRun`).
 

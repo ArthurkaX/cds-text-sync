@@ -146,6 +146,7 @@ namespace Cts.Agent
                 case "objects.listadd":
                 case "objects.listremove":
                 case "objects.replace":
+                case "objects.setproperties":
                 case "project.source": return "sync_import_text";
             }
             return null;

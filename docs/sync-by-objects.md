@@ -126,7 +126,17 @@ MetaObject and Object as the members of its export entry, for an `.xml`,
 `objects.fields` for a `.csv`, both in the normal form), and the file is
 written (`objects.replace`, or row by row), left as a conflict (exit 2,
 `--force` writes it), or, when the IDE already holds it, only moves the
-base. A new `.xml` is imported below the object of its folder
+base. The `.xml` of a text object's settings (beside its `.st`, or a
+member's `Owner.Member.xml`) is not an object of its own: after the text,
+each MetaObject property it holds otherwise than the IDE (its access rights,
+say) is set on the text object (`objects.setproperties`, the IDE's object
+with the file's properties; deny key `sync_import_text`), and a removed file
+takes its properties out of the object. The pragma keeps the build settings
+it holds and the folder: the file never overwrites them. An object `--force`
+makes again gets the properties too, and the file takes its new GUID. A field
+of its object outside the text (no property) is refused, naming it; a build
+setting the IDE has and the file lacks too, as a property write cannot clear
+it. Both sides changed: merged, or a conflict. A new `.xml` is imported below the object of its folder
 (`objects.import`, named like the file: its MetaObject `Name` must match);
 the folders the IDE lacks below the nearest one it has are made first, as
 for a new `.st`, and what the IDE adds when it places the object (the
@@ -139,8 +149,8 @@ disk goes too once the import deletes everything below it (its own
 `.cds-object.xml` gone with it, or never written); an empty folder the user
 made stays, and so does one that still holds an object after the import. Without a base every file is compared
 with the IDE: what differs is written, what the IDE lacks is imported. A file
-this cannot carry (the `.xml` of a text object's settings, a new
-container, a removed container but an emptied folder, a new file none of whose folders the IDE has, a csv that is not a text
+this cannot carry (a field of a text object's settings `.xml` outside its
+properties, a new container, a removed container but an emptied folder, a new file none of whose folders the IDE has, a csv that is not a text
 list) refuses the import before anything is written, with the reason; so
 does a sync folder that is not a git repository, or a plan the `.st` part
 cannot carry. There is no whole-project import, no import per file and no
@@ -167,4 +177,6 @@ disk whose `objects.export` is not the base any more) is written to its
 and named under `to_disk`.
 An object the IDE no longer has (deleted or renamed there) is named under `ide_removed` and leaves the disk: its `.xml` and `.csv` go; a `.st` only the IDE changed goes with its last object, or is written as the IDE renders it when that holds the file's other objects (otherwise it stays, named). A change the plan cannot carry (a rename or
 delete beside an `.xml`, a file other than a `.st` the import cannot carry by objects, no base yet)
-refuses the whole sync with the reason.
+refuses the whole sync with the reason. A text object's settings `.xml` the IDE
+changed is written to disk with its `.st`, and goes when the object has no
+settings outside its text any more.

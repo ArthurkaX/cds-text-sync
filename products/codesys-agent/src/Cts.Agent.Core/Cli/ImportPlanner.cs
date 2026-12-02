@@ -168,6 +168,13 @@ namespace Cts.Cli
                     && !record.Path.EndsWith(".st", StringComparison.OrdinalIgnoreCase)
                     && record.Path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)).ToList();
                 _work.CsvRecords = planned.Where(record => record.Path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)).ToList();
+                // A text object's settings .xml is not an object of its own.
+                _work.SettingsFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var record in _work.Changed.Where(record => record.Path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var owner = SettingsKey(record.Path);
+                    if (owner != null) _work.SettingsFiles[record.Path] = owner;
+                }
                 // A folder's file is Name/.cds-object.xml while objects lie below it and Name.xml while
                 // it is empty, so a side that empties a folder or fills it changes the file, not the
                 // folder: a branch whose folder is empty, the IDE deleting the last objects below one.
@@ -206,7 +213,7 @@ namespace Cts.Cli
                     _work.NativeRecords.Remove(record);
                     _work.FolderRecords.Add(new CompareRecord { Category = "added", Path = NativeKey(record.Path) + "/.cds-object.xml", Name = record.Name });
                 }
-                foreach (var record in _work.NativeRecords.Where(record => record.Category == "added"))
+                foreach (var record in _work.NativeRecords.Where(record => record.Category == "added" && !_work.SettingsFiles.ContainsKey(record.Path)))
                 {
                     var full = Path.Combine(_work.View, record.Path.Replace('/', Path.DirectorySeparatorChar));
                     var directory = NativeParentKey(Path.ChangeExtension(record.Path, null).Replace('\\', '/'), File.Exists(full) ? File.ReadAllText(full) : "");

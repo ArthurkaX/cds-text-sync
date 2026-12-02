@@ -137,6 +137,7 @@ namespace Cts.Agent.Tests
             Assert.Equal("sync_import_text", DenyRules.KeyFor("objects.setfield"));
             Assert.Equal("sync_import_text", DenyRules.KeyFor("objects.listadd"));
             Assert.Equal("sync_import_text", DenyRules.KeyFor("objects.listremove"));
+            Assert.Equal("sync_import_text", DenyRules.KeyFor("objects.setproperties"));
             // A read is not a write and has no key; unknown methods get none.
             Assert.Null(DenyRules.KeyFor("objects.texts"));
             Assert.Null(DenyRules.KeyFor(""));
@@ -159,7 +160,7 @@ namespace Cts.Agent.Tests
             // A deny of sync_import_text stops settext/create/setfield, but not
             // the delete, which answers delete_pou.
             const string raw = "{\"deny\":[\"sync_import_text\"]}";
-            foreach (var method in new[] { "objects.settext", "objects.create", "objects.setfield", "objects.listadd", "objects.listremove", "objects.replace" })
+            foreach (var method in new[] { "objects.settext", "objects.create", "objects.setfield", "objects.listadd", "objects.listremove", "objects.replace", "objects.setproperties" })
             {
                 var ex = Assert.Throws<ProtocolException>(
                     () => DenyRules.RequireWrite(raw, true, method));

@@ -65,6 +65,7 @@ namespace Cts.Agent.Tests
         {
             Assert.True(ObjectJournal.IsWrite("objects.settext"));
             Assert.True(ObjectJournal.IsWrite("objects.replace"));
+            Assert.True(ObjectJournal.IsWrite("objects.setproperties"));
             Assert.True(ObjectJournal.IsWrite("objects.import"));
             Assert.False(ObjectJournal.IsWrite("objects.texts"));
             Assert.False(ObjectJournal.IsWrite("project.export"));

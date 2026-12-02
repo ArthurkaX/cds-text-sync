@@ -128,10 +128,17 @@ namespace Cts.Cli
                 _work.NativeGone = new List<CompareRecord>();
                 _work.NativeImports = new List<CompareRecord>();
                 _work.NativeReplaces = new List<CompareRecord>();
+                _work.SettingsWrites = new List<SettingsWrite>();
                 foreach (var record in _work.NativeRecords)
                 {
                     var path = record.Path;
                     var fullPath = Path.Combine(_work.View, path.Replace('/', Path.DirectorySeparatorChar));
+                    if (_work.SettingsFiles.TryGetValue(path, out var owner))
+                    {
+                        var refusal = PlanSettings(record, owner);
+                        if (refusal != null) return refusal;
+                        continue;
+                    }
                     if (!File.Exists(fullPath) && (record.Category == "ide_changed" || record.Category == "modified"))
                     {
                         var missingKey = NativeKey(path);
@@ -144,17 +151,6 @@ namespace Cts.Cli
                         return Refused(_call, _work.Data, path + ": deleted on disk, changed in the IDE; cts import --force deletes it, cts sync reports it as a conflict");
                     }
                     var key = NativeKey(path);
-                    var textPath = Path.ChangeExtension(path, ".st");
-                    var pairedDelete = _work.StRecords.Any(st => st.Category == "deleted"
-                        && string.Equals(st.Path, textPath, StringComparison.OrdinalIgnoreCase));
-                    // Settings the IDE changed, sync writes or removes after the import.
-                    if (!path.EndsWith(".cds-object.xml", StringComparison.OrdinalIgnoreCase) && BesideText(path, _work.View)
-                        && !(record.Category == "ide_changed" && !_call.Options.Params.ContainsKey("force")))
-                    {
-                        return Refused(_call, _work.Data, record.Category + " " + path + ": the settings of a text object");
-                    }
-                    if (!path.EndsWith(".cds-object.xml", StringComparison.OrdinalIgnoreCase) && pairedDelete
-                        && record.Category == "deleted") continue;
                     if (record.Category == "modified" || record.Category == "added")
                     {
                         var content = File.ReadAllText(fullPath);

@@ -40,6 +40,20 @@ namespace Cts.Cli
             internal Dictionary<string, string> Created;
             // The IDE export of each native to replace before the write.
             internal Dictionary<string, IDictionary<string, object>> NativeBefore;
+            // The .xml files that hold a text object's settings, each with that object's key, and the settings to carry.
+            internal Dictionary<string, string> SettingsFiles;
+            internal List<SettingsWrite> SettingsWrites;
+        }
+
+        // A text object's settings .xml to carry into the IDE: its properties set
+        // as the file has them, or, for a file the disk removed (*Clear*), taken out.
+        internal sealed class SettingsWrite
+        {
+            internal CompareRecord Record;
+            internal string Key;
+            internal bool Clear;
+            // The object's guid in the IDE, once the import found or made it.
+            internal string Guid;
         }
     }
 }

@@ -10,6 +10,7 @@
 // escapes it (&#xD;), and it is written back escaped, never as a bare CR.
 //
 //   objects.replace {"guid", "xml": "<the entry file's text>"}
+//   objects.setproperties {"guid", "properties": [...], "xml"?}  (only those MetaObject properties)
 //   objects.import  {"parent_guid", "xml"}  ->  {"guid", "type_guid", "parent_guid", "path"}
 //   objects.export  {"guids": [...]}  ->  {"objects": [{"guid", "meta", "object"}]}
 using System;

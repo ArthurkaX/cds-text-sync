@@ -2820,6 +2820,217 @@ namespace Cts.Agent.Tests
             return path;
         }
 
+        // Access rights (#79): GVL_Fixture's MetaObject property that names a
+        // group, a setting only an .xml beside its .st holds.
+        const string AccessProperty = "66e0aa87-603e-4e95-b7ac-da3c4a099b35";
+        static readonly string[] FixtureGvl = { "PLC_Stabur", "Plc Logic", "Application", "GVL_Fixture" };
+
+        static void SetAccess(XElement entry, string group)
+        {
+            var properties = entry.Elements().First(element => (string)element.Attribute("Name") == "MetaObject")
+                .Elements().First(element => (string)element.Attribute("Name") == "Properties");
+            properties.Elements().Where(property => property.Descendants().Any(element => element.Value == AccessProperty && element.Parent?.Name.LocalName == "Key")).Remove();
+            if (group == null) return;
+            properties.Add(XElement.Parse("<Entry><Key><Single Type=\"System.Guid\">" + AccessProperty + "</Single></Key><Value><Single Type=\"{" + AccessProperty + "}\" Method=\"IArchivable\">"
+                + "<Single Name=\"Acl\" Type=\"{19c1c34b-6bfc-4383-8eb0-fa3b6d274388}\" Method=\"IArchivable\"><Dictionary2 Name=\"GroupNameHints\"><Entry><Key><Single Type=\"System.Guid\">24a8c12c-9472-4b2c-94c9-89cc05e4eac4</Single></Key>"
+                + "<Value><Single Type=\"string\">" + group + "</Single></Value></Entry></Dictionary2></Single></Single></Value></Entry>"));
+        }
+
+        // The fixture's snapshot with the entry of *objectName* edited, saved as *name*.
+        string SnapshotWithEntry(string name, Action<XElement> edit, string objectName = "GVL_Fixture")
+        {
+            var snapshot = XDocument.Load(Path.Combine(Fixture, "snapshot.xml"), LoadOptions.PreserveWhitespace);
+            edit(EntryOf(snapshot, objectName));
+            var path = Path.Combine(_root, name + ".xml");
+            snapshot.Save(path);
+            return path;
+        }
+
+        static XElement EntryOf(XDocument snapshot, string name = "GVL_Fixture") => snapshot.Descendants().First(element => (string)element.Attribute("Name") == "MetaObject"
+            && element.Elements().Any(child => (string)child.Attribute("Name") == "Name" && child.Value == name)).Parent;
+
+        // `objects.export` of the IDE's *entry*, as the agent answers it.
+        static IDictionary<string, object> EntryReply(XElement entry, string guid)
+        {
+            var document = new XDocument(new XElement(entry));
+            return new Dictionary<string, object> { { "objects", new List<object> { new Dictionary<string, object>
+                { { "guid", guid }, { "meta", AgentExportMember.Of(document, "MetaObject") }, { "object", AgentExportMember.Of(document, "Object") } } } } };
+        }
+
+        // A sync folder exported with access for *group* on *objectName*: its settings file.
+        string ExportWithAccess(string group, string objectName = "GVL_Fixture")
+        {
+            var snapshot = SnapshotWithEntry("access-" + group, entry => SetAccess(entry, group), objectName);
+            File.Delete(StampPath());
+            Export((method, args) => { File.Copy(snapshot, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
+            return Directory.GetFiles(ViewFolder.Of(_root), "*" + objectName + ".xml", SearchOption.AllDirectories).Single();
+        }
+
+        string BaseText(string file) => GitRepository.Run(_root, "show " + ProcessArgs.Quote("refs/cts/base:" + ExportCommand.Relative(_root, file)));
+
+        [Fact]
+        public void Import_sets_the_access_rights_a_text_objects_settings_file_changed()
+        {
+            var beside = ExportWithAccess("Everyone");
+            File.WriteAllText(beside, File.ReadAllText(beside).Replace(">Everyone<", ">Operators<"));
+            var ide = EntryOf(XDocument.Load(Path.Combine(_root, "access-Everyone.xml"), LoadOptions.PreserveWhitespace));
+            var guid = NativeValue(File.ReadAllText(beside), "Guid");
+            IDictionary<string, object> set = null;
+            var result = ImportCommand.Execute(ImportCall(new[] { "--save" }, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(FixtureGvl, beside);
+                if (method == "objects.export") return EntryReply(ide, guid);
+                if (method == "objects.setproperties") { set = new Dictionary<string, object>(args); SetAccess(ide, "Operators"); return new Dictionary<string, object>(); }
+                if (method == "project.export") return SnapshotReply(args, ide.ToString());
+                if (method == "project.save") return new Dictionary<string, object>();
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            Assert.NotNull(set);
+            Assert.Equal(guid, Convert.ToString(set["guid"]));
+            Assert.Equal(new object[] { AccessProperty }, (IEnumerable<object>)set["properties"]);
+            Assert.Contains(">Operators<", Convert.ToString(set["xml"]));
+            Assert.Equal(guid, NativeValue(Convert.ToString(set["xml"]), "Guid"));
+            Assert.Equal(new[] { "GVL_Fixture" }, (IEnumerable<string>)result["updated_settings"]);
+            Assert.True(!((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>().Any(), Json.Pretty(result));
+            Assert.True(Equals(result["saved"], true), Json.Pretty(result));
+            Assert.Equal(File.ReadAllText(beside).Trim(), BaseText(beside).Trim());
+        }
+
+        [Fact]
+        public void Import_takes_the_access_rights_of_a_removed_settings_file_out_of_its_object()
+        {
+            var beside = ExportWithAccess("Everyone");
+            File.Delete(beside);
+            var ide = EntryOf(XDocument.Load(Path.Combine(_root, "access-Everyone.xml"), LoadOptions.PreserveWhitespace));
+            var guid = NativeValue(ide.ToString(), "Guid");
+            IDictionary<string, object> set = null;
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(FixtureGvl);
+                if (method == "objects.export") return EntryReply(ide, "11111111-1111-1111-1111-111111111111");
+                if (method == "objects.setproperties") { set = new Dictionary<string, object>(args); SetAccess(ide, null); return new Dictionary<string, object>(); }
+                if (method == "project.export") return SnapshotReply(args, ide.ToString().Replace(guid, "11111111-1111-1111-1111-111111111111"));
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            Assert.NotNull(set);
+            Assert.False(set.ContainsKey("xml"));
+            Assert.Equal(new object[] { AccessProperty }, (IEnumerable<object>)set["properties"]);
+            Assert.False(File.Exists(beside));
+            Assert.True(File.Exists(Path.ChangeExtension(beside, ".st")));
+            Assert.DoesNotContain("GVL_Fixture.xml", GitRepository.Run(_root, "ls-tree -r --name-only refs/cts/base"));
+            Assert.True(!((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>().Any(), Json.Pretty(result));
+        }
+
+        [Fact]
+        public void Import_refuses_a_settings_file_whose_object_field_changed_and_says_what_to_do()
+        {
+            var view = ViewFolder.Of(_root);
+            var withSettings = SnapshotWithAttributeCount("2");
+            File.Delete(StampPath());
+            Export((method, args) => { File.Copy(withSettings, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); });
+            var beside = Path.Combine(view, "PLC_Stabur", "Plc Logic", "Application", "GVL_Fixture.xml");
+            File.WriteAllText(beside, File.ReadAllText(beside).Replace(">2</Single>", ">3</Single>"));
+            var failure = Assert.Throws<CliFailure>(() => ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(FixtureGvl, beside);
+                throw new InvalidOperationException("unexpected agent call " + method);
+            })));
+            Assert.Contains("the field dymmattributecount of its object differs from the IDE's", failure.Message);
+            Assert.Contains("make that change in the IDE, or undo it on disk", failure.Message);
+        }
+
+        // The IDE deleted the object; --force makes it again from its .st and
+        // gives it the access rights its .xml holds, the file then naming the new guid.
+        [Fact]
+        public void Force_makes_a_text_object_the_IDE_deleted_again_with_the_access_rights_of_its_settings_file()
+        {
+            var view = ViewFolder.Of(_root);
+            var beside = ExportWithAccess("Everyone");
+            var without = SnapshotWithEntry("ide-without-gvl", entry => entry.Remove());
+            const string made = "22222222-2222-2222-2222-222222222222";
+            var created = EntryOf(XDocument.Load(Path.Combine(Fixture, "snapshot.xml"), LoadOptions.PreserveWhitespace));
+            var old = NativeValue(created.ToString(), "Guid");
+            created = XElement.Parse(created.ToString().Replace(old, made), LoadOptions.PreserveWhitespace);
+            var gvl = StViewReader.Read(view).Objects.Single(item => item.Path.Last() == "GVL_Fixture");
+            var tree = ViewTree(view);
+            IDictionary<string, object> Find(IDictionary<string, object> node, string name) => Equals(node["name"], name) ? node
+                : ((IList<IDictionary<string, object>>)node["children"]).Select(child => Find(child, name)).FirstOrDefault(found => found != null);
+            var application = Find(tree, "Application");
+            ((IList<IDictionary<string, object>>)application["children"]).Remove(Find(tree, "GVL_Fixture"));
+            IDictionary<string, object> set = null;
+            var calls = new List<string>();
+            var result = ImportCommand.Execute(ImportCall(new[] { "--force" }, (method, args) =>
+            {
+                calls.Add(method);
+                if (method == "project.tree") return tree;
+                if (method == "project.export")
+                {
+                    if (args.ContainsKey("guids")) return SnapshotReply(args, created.ToString());
+                    File.Copy(without, Convert.ToString(args["path"]), true);
+                    return new Dictionary<string, object>();
+                }
+                if (method == "objects.create") return new Dictionary<string, object> { { "guid", made } };
+                if (method == "objects.settext" || method == "objects.setfield") return new Dictionary<string, object>();
+                if (method == "objects.texts") return new Dictionary<string, object> { { "objects", new List<object> { new Dictionary<string, object>
+                    { { "guid", made }, { "declaration", Strip(gvl.Declaration) }, { "implementation", gvl.Implementation } } } } };
+                if (method == "objects.export") return EntryReply(created, made);
+                if (method == "objects.setproperties") { set = new Dictionary<string, object>(args); SetAccess(created, "Everyone"); return new Dictionary<string, object>(); }
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }, ideStamp: "session:changed"));
+            Assert.True(set != null, string.Join(", ", calls) + "\n" + Json.Pretty(result));
+            Assert.Equal(made, Convert.ToString(set["guid"]));
+            Assert.Equal(new object[] { AccessProperty }, (IEnumerable<object>)set["properties"]);
+            Assert.True(calls.IndexOf("objects.create") < calls.IndexOf("objects.setproperties"));
+            Assert.Equal(made, NativeValue(File.ReadAllText(beside), "Guid"));
+            Assert.Contains(">Everyone<", File.ReadAllText(beside));
+            Assert.True(!((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>().Any(), Json.Pretty(result));
+        }
+
+        // A member's settings are Owner.Member.xml, with no .st of their own:
+        // the member gets them, and the file stays its settings.
+        [Fact]
+        public void Import_sets_the_access_rights_of_a_member_from_its_owners_settings_file()
+        {
+            var beside = ExportWithAccess("Everyone", "M_Toggle");
+            Assert.Equal("FB_Valve.M_Toggle.xml", Path.GetFileName(beside));
+            File.WriteAllText(beside, File.ReadAllText(beside).Replace(">Everyone<", ">Operators<"));
+            var ide = EntryOf(XDocument.Load(Path.Combine(_root, "access-Everyone.xml"), LoadOptions.PreserveWhitespace), "M_Toggle");
+            var guid = NativeValue(File.ReadAllText(beside), "Guid");
+            IDictionary<string, object> set = null;
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(new[] { "PLC_Stabur", "Plc Logic", "Application", "FB_Valve", "M_Toggle" }, beside);
+                if (method == "objects.export") return EntryReply(ide, guid);
+                if (method == "objects.setproperties") { set = new Dictionary<string, object>(args); SetAccess(ide, "Operators"); return new Dictionary<string, object>(); }
+                if (method == "project.export") return SnapshotReply(args, ide.ToString());
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }));
+            Assert.NotNull(set);
+            Assert.Equal(guid, Convert.ToString(set["guid"]));
+            Assert.Equal(new[] { "M_Toggle" }, ((IEnumerable<string>)result["updated_settings"]).Select(name => name.Split('.').Last()));
+            Assert.True(!((System.Collections.IEnumerable)result["unapplied_objects"]).Cast<object>().Any(), Json.Pretty(result));
+            Assert.Contains(">Operators<", File.ReadAllText(beside));
+            Assert.DoesNotContain("METHOD", File.ReadAllText(beside));
+        }
+
+        // Both sides gave the same group's name another value: a conflict, nothing written.
+        [Fact]
+        public void Access_rights_both_sides_changed_are_a_conflict()
+        {
+            var beside = ExportWithAccess("Everyone");
+            File.WriteAllText(beside, File.ReadAllText(beside).Replace(">Everyone<", ">Admins<"));
+            var ide = SnapshotWithEntry("access-ide", entry => SetAccess(entry, "Operators"));
+            var result = ImportCommand.Execute(ImportCall(null, (method, args) =>
+            {
+                if (method == "project.tree") return Tree(FixtureGvl, beside);
+                if (method == "project.export") { File.Copy(ide, Convert.ToString(args["path"]), true); return new Dictionary<string, object>(); }
+                throw new InvalidOperationException("unexpected agent call " + method);
+            }, ideStamp: "session:changed"));
+            var conflict = Assert.Single((IEnumerable<IDictionary<string, object>>)result["conflicts"]);
+            Assert.EndsWith("GVL_Fixture.xml", Convert.ToString(conflict["path"]));
+            Assert.Contains(">Admins<", File.ReadAllText(beside));
+        }
+
         [Fact]
         public void SyncTakesAMethodTheIdeDeletedOutOfItsPouFile()
         {

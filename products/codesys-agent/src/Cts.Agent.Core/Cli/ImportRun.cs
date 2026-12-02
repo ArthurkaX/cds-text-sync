@@ -36,6 +36,7 @@ namespace Cts.Cli
                 try
                 {
                     apply.ApplyTexts();
+                    apply.ApplySettings();
                     apply.ApplyNatives();
                     apply.ApplyTextLists();
                     return apply.Finish();
