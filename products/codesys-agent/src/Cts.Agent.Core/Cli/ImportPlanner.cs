@@ -117,10 +117,14 @@ namespace Cts.Cli
                         .Select(record => Made(NativeMetaValue(File.ReadAllText(ViewFile(record.Path)), "Name"), record.Path))).ToList();
             }
 
+            // The guid of the folder whose file is *path*; null for no folder's file there.
+            string FileFolderGuid(string path) => File.Exists(ViewFile(path)) && FolderFileAt(path) ? NativeMetaValue(File.ReadAllText(ViewFile(path)), "Guid") : null;
+
             // The folders below a POU the import makes, each level the IDE
-            // lacks once: of the folders whose files the disk holds, then of
-            // those the Folder pragma of a member it writes, renames or makes
-            // puts the member into.  A POU it makes has none yet.
+            // lacks once (not one it has by the guid the level's file names,
+            // which it renames or moves): of the folders whose files the disk
+            // holds, then of those the Folder pragma of a member it writes,
+            // renames or makes puts the member into.  A POU it makes has none yet.
             IEnumerable<(string Name, string File)> MemberFoldersMade()
             {
                 var written = _work.Writes.Select(write => (write.Item, Ide: IdeObjectOf(_work, write.Guid, write.Item)))
@@ -134,7 +138,7 @@ namespace Cts.Cli
                     var guid = _work.IdeByPath.TryGetValue(owner, out var held) ? held
                         : _work.Renames.FirstOrDefault(rename => string.Equals(rename.Item.Key, owner, StringComparison.OrdinalIgnoreCase))?.Guid;
                     foreach (var level in MemberFolderLevels(_work.Parsed, owner, folder, guid == null ? null : Lineage(_work.IdeTree, guid)?.Last()))
-                        if (level.Node == null && made.Add(level.File)) yield return (level.Name, level.File);
+                        if (level.Node == null && FolderBelowPou(_work.IdeTree, FileFolderGuid(level.File), guid) == null && made.Add(level.File)) yield return (level.Name, level.File);
                 }
             }
 
@@ -325,6 +329,23 @@ namespace Cts.Cli
             // A file that does not parse is no folder's: PlanNatives refuses it, naming why.
             bool FolderFileAt(string path) => IsFolderFile(File.ReadAllText(ViewFile(path)));
 
+            // Whether *path* is the file of a POU kept as XML (a ladder one),
+            // whose members and folders lie beside it as they do beside a POU's .st.
+            bool NativePouFile(string path)
+            {
+                if (!File.Exists(ViewFile(path))) return false;
+                var xml = File.ReadAllText(ViewFile(path));
+                return NativeEntryProblem(xml) == null && ProjectModel.HoldsMembers((NativeMetaValue(xml, "TypeGuid") ?? "").Trim().Trim('{', '}'));
+            }
+
+            // The stems a file *stem* beside its POU's may extend, the longest
+            // first: dir/FB.Service.Old gives dir/FB.Service and dir/FB.
+            static IEnumerable<string> OwnerStems(string stem)
+            {
+                for (var dot = stem.LastIndexOf('.'); dot > stem.LastIndexOf('/') + 1; dot = stem.LastIndexOf('.', dot - 1))
+                    yield return stem.Substring(0, dot);
+            }
+
             static bool IsFolderFile(string xml) => NativeEntryProblem(xml) == null
                 && string.Equals((NativeMetaValue(xml, "TypeGuid") ?? "").Trim().Trim('{', '}'), ObjectKinds.FolderType, StringComparison.OrdinalIgnoreCase);
 
@@ -343,6 +364,7 @@ namespace Cts.Cli
                 var stem = Path.ChangeExtension(path, null).Replace('\\', '/');
                 var owner = _work.Parsed.Objects.Where(item => CreateKind(item.Kind) == "pou" || CreateKind(item.Kind) == "interface")
                     .Select(item => new { item.Key, Stem = Path.ChangeExtension(item.File, null).Replace('\\', '/') })
+                    .Concat(OwnerStems(stem).Where(owned => NativePouFile(owned + ".xml")).Select(owned => new { Key = owned, Stem = owned }))
                     .Where(item => stem.StartsWith(item.Stem + ".", StringComparison.OrdinalIgnoreCase))
                     .OrderByDescending(item => item.Stem.Length).FirstOrDefault();
                 if (owner == null) return null;
@@ -368,6 +390,21 @@ namespace Cts.Cli
                     if (rest.Length > named.Length && rest.EndsWith(named, StringComparison.OrdinalIgnoreCase))
                         names.InsertRange(0, rest.Substring(1, rest.Length - named.Length - 1).Split('.'));
                 return new MemberFolder { Owner = owner.Key, Folder = string.Join("/", names), Path = path };
+            }
+
+            // The folder below a POU whose file a member's file *path* extends
+            // (FB.Service.xml for FB.Service.M_Cfc.xml) and the rest of the
+            // member's file name (M_Cfc; P_Open.Get for an accessor of a
+            // property in it); null for a file in no such folder.
+            (MemberFolder Folder, string Name)? FolderOfMember(string path)
+            {
+                var stem = NativeStem(path);
+                foreach (var folderStem in OwnerStems(stem))
+                {
+                    var folder = MemberFolderAt(folderStem + ".xml");
+                    if (folder != null) return (folder, stem.Substring(folderStem.Length + 1));
+                }
+                return null;
             }
 
             // The guid of the IDE's object of a native file the disk has not:
@@ -422,7 +459,7 @@ namespace Cts.Cli
             {
                 var nodes = MemberFolderNodes(record);
                 var ideOwner = nodes == null ? null : _work.IdePathByGuid[GuidKey(Convert.ToString(nodes[0]["guid"]))];
-                var owner = ideOwner == null ? null : At(_work.Parsed.Objects, ideOwner) != null ? ideOwner
+                var owner = ideOwner == null ? null : At(_work.Parsed.Objects, ideOwner) != null || NativePouFile(ideOwner + ".xml") ? ideOwner
                     : _work.Renames.FirstOrDefault(rename => string.Equals(rename.DeletedRecord.ObjectPath, ideOwner, StringComparison.OrdinalIgnoreCase))?.Item.Key;
                 // A file renamed with its POU (FB_Pump.Service.xml) still holds the folder.
                 var renamed = nodes != null && _work.MemberFolders.Any(other =>
@@ -439,7 +476,7 @@ namespace Cts.Cli
                     return Refused(_call, _work.Data, "removed " + record.Path + ": " + string.Join(", ", kept) + " of " + Path.GetFileName(owner) + " still in the folder "
                         + folder + ", which its Folder pragma names; take the pragma out or put the file back");
                 // The disk's folders inside it lie beside the POU's file, where the POU is now.
-                var stem = Path.ChangeExtension(At(_work.Parsed.Objects, owner).File, null).Replace('\\', '/');
+                var stem = OwnerStem(_work.Parsed, owner);
                 var still = Directory.GetFiles(ViewFile(ParentKey(stem)), Path.GetFileName(stem) + ".*.xml").Select(file => MemberFolderAt(ExportCommand.Relative(_work.View, file)))
                     .Where(other => other != null && string.Equals(other.Owner, owner, StringComparison.OrdinalIgnoreCase) && other.Folder.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase))
                     .Select(other => other.Path).ToList();
@@ -468,12 +505,13 @@ namespace Cts.Cli
 
             static bool InFolder(string memberFolder, string folder) => ((memberFolder ?? "") + "/").StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase);
 
-            // Whether this import deletes the member *guid* or writes its text with a Folder pragma outside *folder*.
+            // Whether this import deletes the member *guid*, writes its text with a Folder pragma outside *folder*, or moves it out as its XML file names.
             bool GoesOut(string guid, string folder) =>
                 _work.Deleted.Concat(_work.DeletedMembers).Concat(_work.NativeDeletes).Any(record => record.HasGuid && GuidKey(record.Guid) == guid)
                 || _work.ForcedDeletes.Any(deleted => GuidKey(deleted) == guid)
                 || _work.Writes.Any(write => GuidKey(write.Guid) == guid && !InFolder(write.Item.Folder, folder))
-                || _work.Renames.Any(rename => GuidKey(rename.Guid) == guid && !InFolder(rename.Item.Folder, folder));
+                || _work.Renames.Any(rename => GuidKey(rename.Guid) == guid && !InFolder(rename.Item.Folder, folder))
+                || _work.NativeReplaces.Any(record => record.Folder != null && GuidKey(record.Guid) == guid && !InFolder(record.Folder, folder));
 
             // Whether the disk has a text of the IDE's member *guid*, at its key or renamed with its POU.
             bool HasText(string guid) => _work.IdePathByGuid.TryGetValue(guid, out var path)
@@ -691,11 +729,12 @@ namespace Cts.Cli
                 foreach (var folder in _work.MemberFolders)
                 {
                     if (!_work.IdeByPath.ContainsKey(folder.Owner) && !_addedKeys.Contains(folder.Owner)
-                        && !_work.ForcedCreateItems.Any(item => item.Key.Equals(folder.Owner, StringComparison.OrdinalIgnoreCase)))
+                        && !_work.ForcedCreateItems.Any(item => item.Key.Equals(folder.Owner, StringComparison.OrdinalIgnoreCase))
+                        && !_work.NativeImports.Any(record => string.Equals(record.Key, folder.Owner, StringComparison.OrdinalIgnoreCase)))
                         return Refused(_call, _work.Data, "no IDE parent for new folder " + folder.Path + ": its POU " + folder.Owner + " is not in the IDE");
                     // The file's content places the folder, so a file whose name puts it
                     // elsewhere would get a second file, the one export writes, beside it.
-                    var exported = ProjectModel.BesideOwner(Path.ChangeExtension(At(_work.Parsed.Objects, folder.Owner).File, null).Replace('\\', '/'), folder.Folder.Split('/'));
+                    var exported = ProjectModel.BesideOwner(OwnerStem(_work.Parsed, folder.Owner), folder.Folder.Split('/'));
                     if (!exported.Equals(folder.Path, StringComparison.OrdinalIgnoreCase))
                         return Refused(_call, _work.Data, folder.Path + ": by its Name and ParentSVNodeGuid it holds the folder " + folder.Folder + " of " + Path.GetFileName(folder.Owner)
                             + ", whose file export names " + Path.GetFileName(exported) + ", not as the file; name the file so, or give it the ParentSVNodeGuid of the folder its name puts it in");

@@ -208,15 +208,7 @@ namespace Cts.Cli
                     }
                     CreateWithText(item, "new object");
                 }
-                // A folder the IDE has keeps its guid, which its file on disk takes.
-                foreach (var folder in _work.MemberFolders)
-                {
-                    var guid = MemberFolder(folder.Owner, folder.Folder);
-                    if (guid == null)
-                        _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", "" }, { "name", folder.Folder }, { "path", folder.Path }, { "error", "its POU " + folder.Owner + " is not in the project" } });
-                    else if (!_memberFolders.Any(item => string.Equals(item.Path, folder.Path, StringComparison.OrdinalIgnoreCase)))
-                        _memberFolders.Add(new IdeFile { Guid = guid, Path = folder.Path });
-                }
+                PlaceMemberFolders(_work.MemberFolders.Where(folder => !OfNativeImport(folder)));
                 foreach (var pair in _work.Writes) WriteText(_call, pair.Guid, pair.Item, IdeObject(pair));
                 // The pragma's settings the IDE does not have yet, a removed one
                 // back to its default.
@@ -237,6 +229,10 @@ namespace Cts.Cli
                         _settings.Add("Folder");
                     }
                 }
+                // A member kept as XML whose file names another folder below its
+                // POU moves there (its file replaces it later, which leaves it where it is).
+                foreach (var record in _work.NativeReplaces.Where(record => record.Folder != null))
+                    _call.Call("objects.move", new Dictionary<string, object> { { "guid", GuidKey(record.Guid) }, { "parent_guid", MemberFolder(record.ParentKey, record.Folder) } });
                 // A folder below a POU the disk deleted goes once the members are
                 // out, the inner ones first; one that still holds a member stays.
                 var tree = _work.GoneMemberFolders.Count == 0 ? null : _call.Call("project.tree", new Dictionary<string, object>());
@@ -250,6 +246,23 @@ namespace Cts.Cli
                 }
                 _readBack = _work.Writes.Count == 0 ? new List<IDictionary<string, object>>() : ReadBack(_call, _work.Writes);
             }
+
+            // The folders below a POU whose files the disk holds; a folder the IDE
+            // has keeps its guid, which its file on disk takes.
+            void PlaceMemberFolders(IEnumerable<MemberFolder> folders)
+            {
+                foreach (var folder in folders)
+                {
+                    var guid = MemberFolder(folder.Owner, folder.Folder);
+                    if (guid == null)
+                        _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", "" }, { "name", folder.Folder }, { "path", folder.Path }, { "error", "its POU " + folder.Owner + " is not in the project" } });
+                    else if (!_memberFolders.Any(item => string.Equals(item.Path, folder.Path, StringComparison.OrdinalIgnoreCase)))
+                        _memberFolders.Add(new IdeFile { Guid = guid, Path = folder.Path });
+                }
+            }
+
+            // Whether the POU of *folder* is one kept as XML this import makes, so the folder waits for it.
+            bool OfNativeImport(MemberFolder folder) => _work.NativeImports.Any(record => string.Equals(record.Key, folder.Owner, StringComparison.OrdinalIgnoreCase));
 
             StViewObject IdeObject(TextWrite write) => IdeObjectOf(_work, write.Guid, write.Item);
 
@@ -265,20 +278,36 @@ namespace Cts.Cli
             // The guid of the folder *folder* ("Outer/Inner") below the POU *owner*,
             // the POU's own for none, null for a POU the IDE lacks.  The levels the
             // POU lacks are made, each with the guid its file names when the disk
-            // has one, and get their file beside the POU's file, as export writes it.
+            // has one, and get their file beside the POU's file, as export writes it;
+            // one the POU has under that guid is renamed and moved there instead.
             string MemberFolder(string owner, string folder)
             {
                 var target = _work.Created.TryGetValue(owner, out var made) ? made : _work.IdeByPath.TryGetValue(owner, out var held) ? held : null;
                 if (target == null || folder.Length == 0) return target;
-                foreach (var level in MemberFolderLevels(_work.Parsed, owner, folder, Lineage(_call.Call("project.tree", new Dictionary<string, object>()), target)?.Last()))
+                var pou = target;
+                var tree = _call.Call("project.tree", new Dictionary<string, object>());
+                foreach (var level in MemberFolderLevels(_work.Parsed, owner, folder, Lineage(tree, target)?.Last()))
                 {
                     if (level.Node != null)
                     {
                         target = Convert.ToString(level.Node["guid"]);
                         continue;
                     }
-                    var parameters = new Dictionary<string, object> { { "kind", "folder" }, { "name", level.Name }, { "parent_guid", target } };
                     var own = FolderGuid(level.File);
+                    // The POU's folder of the file's guid under another name or
+                    // elsewhere below the POU (a branch renamed or moved it) goes there.
+                    var lineage = FolderBelowPou(tree, own, pou);
+                    if (lineage != null)
+                    {
+                        if (!string.Equals(Convert.ToString(lineage.Last()["name"]), level.Name, StringComparison.Ordinal))
+                            _call.Call("objects.rename", new Dictionary<string, object> { { "guid", own }, { "name", level.Name } });
+                        if (GuidKey(Convert.ToString(lineage[lineage.Count - 2]["guid"])) != GuidKey(target))
+                            _call.Call("objects.move", new Dictionary<string, object> { { "guid", own }, { "parent_guid", target } });
+                        target = own;
+                        _memberFolders.Add(new IdeFile { Guid = target, Path = level.File });
+                        continue;
+                    }
+                    var parameters = new Dictionary<string, object> { { "kind", "folder" }, { "name", level.Name }, { "parent_guid", target } };
                     if (own != null) parameters["guid"] = own;
                     target = Convert.ToString(_call.Call("objects.create", parameters)["guid"]);
                     _memberFolders.Add(new IdeFile { Guid = target, Path = level.File });
@@ -336,8 +365,11 @@ namespace Cts.Cli
             // The native objects below the places: imports, replaces.
             internal void ApplyNatives()
             {
-                foreach (var record in _work.NativeImports.Where(record => !IsContainer(record)).OrderBy(record => record.Path.Count(ch => ch == '/')))
+                // A member of a POU kept as XML goes below the POU, imported first.
+                foreach (var record in _work.NativeImports.Where(record => !IsContainer(record)).OrderBy(record => record.Path.Count(ch => ch == '/'))
+                    .ThenBy(record => record.ParentKey?.Count(ch => ch == '/') ?? -1))
                     ImportNative(record);
+                PlaceMemberFolders(_work.MemberFolders.Where(OfNativeImport));
                 foreach (var record in _work.NativeReplaces)
                 {
                     var path = record.Path;
@@ -419,8 +451,10 @@ namespace Cts.Cli
                 var content = File.ReadAllText(full);
                 var csv = CsvOf(path);
                 string parentGuid;
-                if (record.ParentKey == null) parentGuid = Convert.ToString(record.ParentGuid);
-                else if (!_work.Created.TryGetValue(Convert.ToString(record.ParentKey), out parentGuid))
+                if (record.Folder != null) parentGuid = MemberFolder(record.ParentKey, record.Folder);
+                else if (record.ParentKey == null) parentGuid = Convert.ToString(record.ParentGuid);
+                else _work.Created.TryGetValue(record.ParentKey, out parentGuid);
+                if (parentGuid == null)
                 {
                     _nativeApplyMisses.Add(new Dictionary<string, object> { { "guid", "" }, { "name", record.Name }, { "path", path }, { "error", "its container " + record.ParentKey + " was not created" } });
                     return;
@@ -454,6 +488,7 @@ namespace Cts.Cli
                 if (!replaced && string.Equals(NativeMetaValue(content, "TypeGuid").Trim('{', '}'), TrendRecordingType, StringComparison.OrdinalIgnoreCase)
                     && !Replace(guid, record.Name, path, csv, content)) return;
                 if (IsContainer(record)) _work.Created[FolderKey(path)] = guid;
+                else if (record.Key != null) _work.Created[record.Key] = guid;
                 _nativeWrites.Add(new NativeWrite { Guid = guid, Name = NativeMetaValue(content, "Name"), Path = path, Content = content, Created = true, Csv = csv });
             }
 

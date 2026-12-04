@@ -195,6 +195,179 @@ namespace Cts.Agent.Tests
             if (!withThePou) AssertInStep(ide);
         }
 
+        // The same for a POU kept as XML (a ladder one, FB_Valve.xml beside
+        // FB_Valve.Service.xml): --force imports the POU first when the IDE
+        // deleted it too, then makes the folder below it (issue 80).
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportForceMakesAnEmptyFolderBelowAGraphicalPouTheIdeDeletedAgain(bool withThePou)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            ide.MakeGraphical(valve);
+            ide.AddFolder("Service", ServiceGuid, valve);
+            ExportFrom(ide);
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, "FB_Valve.xml")), string.Join(", ", Directory.GetFiles(ValveDirectory).Select(Path.GetFileName)));
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, "FB_Valve.Service.xml")));
+            ide.Delete(withThePou ? valve : ServiceGuid);
+            var dry = RunOn(ide, "import", "--force", "--dry-run");
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            Assert.Contains(((System.Collections.IEnumerable)dry["created_objects"]).Cast<IDictionary<string, object>>(), made => Equals(made["name"], "Service"));
+            var result = RunOn(ide, "import", "--force");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Empty((System.Collections.IEnumerable)result["unapplied_objects"]);
+            var pou = ide.GuidOf("FB_Valve");
+            Assert.Single(ide.Calls, call => IsFolderCreation(call, "Service") && call.Contains(" guid=" + ServiceGuid + " ", StringComparison.Ordinal)
+                && call.Contains(" parent_guid=" + pou + " ", StringComparison.Ordinal));
+            Assert.True(ide.Has(ServiceGuid));
+            AssertInStep(ide);
+        }
+
+        // A member kept as XML (a ladder method) in a folder below its POU,
+        // FB_Valve.Service.M_Toggle.xml, whose object the IDE deleted, alone,
+        // with its folder or with its POU (one in ST or a ladder one): --force
+        // makes it again in that folder, the POU and the folder first.
+        [Theory]
+        [InlineData("member", false)]
+        [InlineData("member", true)]
+        [InlineData("folder", false)]
+        [InlineData("folder", true)]
+        [InlineData("pou", false)]
+        [InlineData("pou", true)]
+        public void ImportForceMakesAGraphicalMemberInAFolderBelowItsPouAgain(string deleted, bool ladderPou)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            var toggle = ide.GuidOf("M_Toggle");
+            if (ladderPou) ide.MakeGraphical(valve);
+            ide.MakeGraphical(toggle);
+            ide.Move(toggle, ide.AddFolder("Service", ServiceGuid, valve));
+            ExportFrom(ide);
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, "FB_Valve.Service.M_Toggle.xml")), string.Join(", ", Directory.GetFiles(ValveDirectory).Select(Path.GetFileName)));
+            ide.Delete(deleted == "member" ? toggle : deleted == "folder" ? ServiceGuid : valve);
+            var dry = RunOn(ide, "import", "--force", "--dry-run");
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            Assert.Contains(((System.Collections.IEnumerable)dry["created_objects"]).Cast<IDictionary<string, object>>(), made => Equals(made["name"], "M_Toggle"));
+            var result = RunOn(ide, "import", "--force");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Empty((System.Collections.IEnumerable)result["unapplied_objects"]);
+            Assert.Equal(ServiceGuid, ide.ViewParentOf(ide.GuidOf("M_Toggle")), ignoreCase: true);
+            AssertInStep(ide);
+        }
+
+        // A property in a folder below a POU kept as XML, its file and those
+        // of its accessors FB_Valve.Service.P_Open(.Get).xml, which the IDE
+        // deleted, alone or with its folder: --force makes it again there,
+        // its accessors below it.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportForceMakesAPropertyInAFolderBelowAGraphicalPouAgain(bool withTheFolder)
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            var open = ide.GuidOf("P_Open");
+            ide.MakeGraphical(valve);
+            ide.Move(open, ide.AddFolder("Service", ServiceGuid, valve));
+            ExportFrom(ide);
+            Assert.True(File.Exists(Path.Combine(ValveDirectory, "FB_Valve.Service.P_Open.Get.xml")), string.Join(", ", Directory.GetFiles(ValveDirectory).Select(Path.GetFileName)));
+            ide.Delete(withTheFolder ? ServiceGuid : open);
+            var result = RunOn(ide, "import", "--force");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Empty((System.Collections.IEnumerable)result["unapplied_objects"]);
+            Assert.Equal(ServiceGuid, ide.ViewParentOf(ide.GuidOf("P_Open")), ignoreCase: true);
+            AssertInStep(ide);
+        }
+
+        // A branch that moves a member kept as XML between the folders below
+        // its POU, its file FB_Valve.M_Toggle.xml become
+        // FB_Valve.Service.M_Toggle.xml or back: the import moves the IDE's
+        // object, which a replace from its file leaves where it is, making the
+        // folder it goes into and deleting one the branch deleted.
+        [Theory]
+        [InlineData("into a new folder", false)]
+        [InlineData("into a new folder", true)]
+        [InlineData("into an inner folder", false)]
+        [InlineData("into an inner folder", true)]
+        [InlineData("out of a kept folder", false)]
+        [InlineData("out of a kept folder", true)]
+        [InlineData("out of a deleted folder", false)]
+        [InlineData("out of a deleted folder", true)]
+        public void ImportMovesAGraphicalMemberToTheFolderItsFileNames(string move, bool ladderPou)
+        {
+            const string innerGuid = "f0000000-0000-0000-0000-0000000000a2";
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            foreach (var side in new[] { ide, branch })
+            {
+                if (ladderPou) side.MakeGraphical(side.GuidOf("FB_Valve"));
+                side.MakeGraphical(side.GuidOf("M_Toggle"));
+            }
+            var valve = ide.GuidOf("FB_Valve");
+            var toggle = ide.GuidOf("M_Toggle");
+            if (move != "into a new folder") ide.Move(toggle, ide.AddFolder("Service", ServiceGuid, valve));
+            ExportFrom(ide);
+            if (move == "into a new folder") branch.Move(toggle, branch.AddFolder("Service", ServiceGuid, valve));
+            if (move == "into an inner folder") branch.Move(toggle, branch.AddFolder("Inner", innerGuid, branch.AddFolder("Service", ServiceGuid, valve)));
+            if (move == "out of a kept folder") branch.AddFolder("Service", ServiceGuid, valve);
+            CheckOut(branch);
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Empty((System.Collections.IEnumerable)result["unapplied_objects"]);
+            Assert.Equal(move.StartsWith("out", StringComparison.Ordinal) ? valve : move == "into an inner folder" ? innerGuid : ServiceGuid, ide.ViewParentOf(toggle), ignoreCase: true);
+            Assert.Equal(move != "out of a deleted folder", ide.Has(ServiceGuid));
+            AssertInStep(ide);
+        }
+
+        // A branch that renamed a folder below a POU, FB_Valve.Service.xml now
+        // FB_Valve.Tools.xml of the same guid: the import renames the IDE's
+        // folder, the member in it, where it made another and left the old one
+        // empty; the dry run names no folder made.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ImportRenamesAFolderBelowAPouABranchRenamed(bool graphicalMember)
+        {
+            var ide = FixtureIde();
+            var branch = FixtureIde();
+            if (graphicalMember)
+                foreach (var side in new[] { ide, branch }) side.MakeGraphical(side.GuidOf("M_Toggle"));
+            var valve = ide.GuidOf("FB_Valve");
+            var toggle = ide.GuidOf("M_Toggle");
+            ide.Move(toggle, ide.AddFolder("Service", ServiceGuid, valve));
+            ExportFrom(ide);
+            branch.Move(toggle, branch.AddFolder("Tools", ServiceGuid, valve));
+            CheckOut(branch);
+            var dry = RunOn(ide, "import", "--dry-run");
+            Assert.False(dry.ContainsKey("refused"), Json.Pretty(dry));
+            Assert.DoesNotContain(((System.Collections.IEnumerable)dry["created_objects"]).Cast<IDictionary<string, object>>(), made => Equals(made["name"], "Tools"));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.Empty((System.Collections.IEnumerable)result["unapplied_objects"]);
+            Assert.DoesNotContain(ide.Calls, call => IsFolderCreation(call));
+            Assert.Equal(ServiceGuid, ide.GuidOf("Tools"), ignoreCase: true);
+            Assert.Equal(ServiceGuid, ide.ViewParentOf(toggle), ignoreCase: true);
+            AssertInStep(ide);
+        }
+
+        // An empty folder below a POU kept as XML whose file the disk deleted
+        // goes in the IDE too, as one below a POU in ST does.
+        [Fact]
+        public void ImportDeletesAnEmptyFolderBelowAGraphicalPouTheDiskDeleted()
+        {
+            var ide = FixtureIde();
+            var valve = ide.GuidOf("FB_Valve");
+            ide.MakeGraphical(valve);
+            ide.AddFolder("Service", ServiceGuid, valve);
+            ExportFrom(ide);
+            File.Delete(Path.Combine(ValveDirectory, "FB_Valve.Service.xml"));
+            var result = RunOn(ide, "import");
+            Assert.False(result.ContainsKey("refused"), Json.Pretty(result));
+            Assert.False(ide.Has(ServiceGuid));
+            AssertInStep(ide);
+        }
+
         // A branch that brings only an empty folder below a POU: the folder the
         // import makes is a change of the project, which --save saves and the
         // answer names as made.
@@ -1056,6 +1229,9 @@ namespace Cts.Agent.Tests
 
             internal bool Has(string guid) => Entry(guid) != null;
 
+            // The node the object *guid* is below in the IDE's tree: its POU's, or a folder's.
+            internal string ViewParentOf(string guid) => ViewParent(Entry(guid));
+
             // A member whose implementation is no text, as a graphical one's is.
             internal void MakeGraphical(string guid) => Blob(Entry(guid), "Implementation").Attribute("Name").Value = "Networks";
 
@@ -1151,8 +1327,32 @@ namespace Cts.Agent.Tests
                             Entry(Convert.ToString(args["parent_guid"])).Parent.Add(again);
                             Move(made, Convert.ToString(args["parent_guid"]));
                             SetText(again, args);
+                            // As the IDE does, a property comes with its accessors.
+                            if (Equals(args["kind"], "property"))
+                                return new Dictionary<string, object> { { "guid", made }, { "accessors", new[] { "Get", "Set" }.Where(_deleted.ContainsKey).Select(accessor =>
+                                {
+                                    var part = new XElement(_deleted[accessor]);
+                                    var partGuid = "f1000000-0000-0000-0000-0000000000" + (++_made).ToString("x2");
+                                    Field(Field(part, "MetaObject"), "Guid").Value = partGuid;
+                                    again.Parent.Add(part);
+                                    Move(partGuid, made);
+                                    return (object)new Dictionary<string, object> { { "name", accessor }, { "guid", partGuid } };
+                                }).ToList() } };
                         }
                         return new Dictionary<string, object> { { "guid", made } };
+                    case "objects.import":
+                        var xml = Convert.ToString(args["xml"]);
+                        var imported = new XElement(_deleted[System.Text.RegularExpressions.Regex.Match(xml, "<Single Name=\"Name\" Type=\"string\">([^<]*)</Single>").Groups[1].Value]);
+                        var importedGuid = "f1000000-0000-0000-0000-0000000000" + (++_made).ToString("x2");
+                        Field(Field(imported, "MetaObject"), "Guid").Value = importedGuid;
+                        Entry(Convert.ToString(args["parent_guid"])).Parent.Add(imported);
+                        Move(importedGuid, Convert.ToString(args["parent_guid"]));
+                        return new Dictionary<string, object> { { "guid", importedGuid }, { "parent_guid", args["parent_guid"] } };
+                    case "objects.export":
+                        return new Dictionary<string, object> { { "objects", ((IEnumerable<object>)args["guids"]).Select(Convert.ToString).Select(guid => new XDocument(new XElement(Entry(guid))))
+                            .Select(entry => (object)new Dictionary<string, object> { { "guid", Meta(entry.Root, "Guid") }, { "meta", AgentExportMember.Of(entry, "MetaObject") }, { "object", AgentExportMember.Of(entry, "Object") } }).ToList() } };
+                    // As the IDE does: the object stays where it is, whatever parent its file names.
+                    case "objects.replace": Entry(Convert.ToString(args["guid"])); return none;
                     case "objects.move": Move(Convert.ToString(args["guid"]), Convert.ToString(args["parent_guid"])); return none;
                     case "objects.rename": Rename(Convert.ToString(args["guid"]), Convert.ToString(args["name"])); return none;
                     case "objects.delete": Delete(Convert.ToString(args["guid"])); return none;

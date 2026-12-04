@@ -504,8 +504,7 @@ namespace Cts.Cli
         static IEnumerable<(string Name, string File, IDictionary<string, object> Node)> MemberFolderLevels(StViewResult parsed, string owner, string folder,
             IDictionary<string, object> ownerNode)
         {
-            var ownerFile = At(parsed.Objects, owner)?.File;
-            var stem = ownerFile == null ? owner : Path.ChangeExtension(ownerFile, null).Replace('\\', '/');
+            var stem = OwnerStem(parsed, owner);
             var names = folder.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
             var below = ownerNode;
             for (var depth = 1; depth <= names.Length; depth++)
@@ -516,6 +515,25 @@ namespace Cts.Cli
                 yield return (name, ProjectModel.BesideOwner(stem, names.Take(depth)), below);
             }
         }
+
+        // The nodes from the project's down to the folder *guid* when it is
+        // below the POU *pou* in *tree*; null for none.
+        static List<IDictionary<string, object>> FolderBelowPou(IDictionary<string, object> tree, string guid, string pou)
+        {
+            var lineage = guid == null || pou == null ? null : Lineage(tree, guid);
+            return lineage != null && lineage.Count > 2 && IsFolderNode(lineage.Last())
+                && lineage.Any(node => node.TryGetValue("guid", out var held) && GuidKey(Convert.ToString(held)) == GuidKey(pou)) ? lineage : null;
+        }
+
+        // The file of the POU *owner* without its extension, which the files of
+        // its members and folders extend: its .st's, or its key for one kept as XML.
+        static string OwnerStem(StViewResult parsed, string owner)
+        {
+            var ownerFile = At(parsed.Objects, owner)?.File;
+            return ownerFile == null ? owner : NativeStem(ownerFile);
+        }
+
+        static string NativeStem(string path) => Path.ChangeExtension(path, null).Replace('\\', '/');
 
         static StViewObject FindViewObject(StViewResult parsed, CompareRecord record) =>
             At(parsed.Objects, record.ObjectPath) ?? parsed.Objects.FirstOrDefault(candidate =>

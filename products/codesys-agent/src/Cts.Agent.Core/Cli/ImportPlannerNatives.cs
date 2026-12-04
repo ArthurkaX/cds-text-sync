@@ -224,7 +224,32 @@ namespace Cts.Cli
                         if (take == "ide") _work.NativeIdeTaken.Add(record);
                         else FileConflict(record);
                     }
+                // A member's file renamed for another folder (FB.Service.M_Cfc.xml to FB.M_Cfc.xml) holds the
+                // object the new file replaces and moves: the old file only leaves the sync base.
+                foreach (var gone in _work.NativeDeletes.Where(gone => gone.HasGuid && _work.NativeReplaces.Any(record => GuidKey(record.Guid) == GuidKey(gone.Guid))).ToList())
+                {
+                    _work.NativeDeletes.Remove(gone);
+                    _work.NativeGone.Add(gone);
+                }
+                foreach (var record in _work.NativeReplaces) PlanFolderMove(record);
                 return null;
+            }
+
+            // A member of a POU whose file lies in another folder below the POU
+            // than the IDE's object (FB.Service.M_Cfc.xml for the one right below
+            // FB): a replace leaves an object where it is, so it moves there.
+            void PlanFolderMove(CompareRecord record)
+            {
+                var lineage = Lineage(_work.IdeTree, Convert.ToString(record.Guid).Trim().Trim('{', '}'));
+                var at = lineage?.FindLastIndex(node => ProjectModel.HoldsMembers(node.TryGetValue("type", out var type) ? Convert.ToString(type) : null)) ?? -1;
+                if (at < 0 || at == lineage.Count - 1 || !_work.IdePathByGuid.TryGetValue(GuidKey(Convert.ToString(lineage[at]["guid"])), out var owner)) return;
+                var folders = lineage.Skip(at + 1).Take(lineage.Count - at - 2).ToList();
+                if (!folders.All(IsFolderNode)) return;
+                var inFolder = FolderOfMember(record.Path);
+                var disk = inFolder != null && string.Equals(inFolder.Value.Folder.Owner, owner, StringComparison.OrdinalIgnoreCase) ? inFolder.Value.Folder.Folder : "";
+                if (string.Equals(string.Join("/", folders.Select(node => Convert.ToString(node["name"]))), disk, StringComparison.OrdinalIgnoreCase)) return;
+                record.ParentKey = owner;
+                record.Folder = disk;
             }
 
             // A native file the IDE has no object for, made from the file below its folder.
@@ -237,14 +262,34 @@ namespace Cts.Cli
                 if (!string.Equals(name, Path.GetFileName(key), StringComparison.OrdinalIgnoreCase))
                     return Refused(_call, _work.Data, "added " + path + ": its object is named '" + name + "', not as the file");
                 var parent = NativeParentKey(key, xml);
-                if (parent.Length == 0) record.ParentGuid = "";
+                var inFolder = FolderOfMember(path);
+                if (inFolder != null && string.Equals(inFolder.Value.Folder.Owner, parent, StringComparison.OrdinalIgnoreCase))
+                {
+                    record.ParentKey = parent;
+                    record.Folder = inFolder.Value.Folder.Folder;
+                }
+                else if (parent.Length == 0) record.ParentGuid = "";
                 else if (_work.IdeByPath.TryGetValue(parent, out var parentGuid)) record.ParentGuid = parentGuid;
-                else if (NewContainerAt(parent) || _work.FolderRecords.Any(container => container.Category == "added"
-                    && string.Equals(FolderKey(container.Path), parent, StringComparison.OrdinalIgnoreCase)))
+                else if (NewContainerAt(parent) || OwnerFileOnDisk(path, parent) || At(_work.Parsed.Objects, parent) != null
+                    || _work.FolderRecords.Any(container => container.Category == "added" && string.Equals(FolderKey(container.Path), parent, StringComparison.OrdinalIgnoreCase)))
                     record.ParentKey = parent;
                 else return Refused(_call, _work.Data, "added " + path + ": none of its folders " + (Path.GetDirectoryName(path) ?? "").Replace('\\', '/') + " is in the IDE");
+                record.Key = key;
                 _work.NativeImports.Add(record);
                 return null;
+            }
+
+            // Whether the disk holds, beside the file *path*, the file of the
+            // object *parent* it is a member of (FB.P_Open.xml for
+            // FB.P_Open.Get.xml, FB.Service.P_Open.xml for FB.Service.P_Open.Get.xml
+            // in a folder below FB): one the import makes too, before its members.
+            bool OwnerFileOnDisk(string path, string parent)
+            {
+                var stem = NativeStem(path);
+                var dot = stem.LastIndexOf('.');
+                if (dot <= stem.LastIndexOf('/') + 1) return false;
+                var owner = stem.Substring(0, dot) + ".xml";
+                return File.Exists(ViewFile(owner)) && string.Equals(NativeKey(owner), parent, StringComparison.OrdinalIgnoreCase);
             }
 
             // The IDE object a native file holds.  Same-named siblings share one
@@ -281,7 +326,11 @@ namespace Cts.Cli
 
             // The IDE path of the object a native file holds: a member of a POU
             // kept as XML lies beside it as Owner.Member.xml, the object
-            // Owner/Member, which the IDE has or whose owner it has.  A folder is
+            // Owner/Member, which the IDE has or whose owner the IDE or the disk
+            // (Owner.xml, a POU the import makes again) has; one in a folder
+            // below the POU as Owner.Folder.Member.xml, the IDE's path without
+            // the folder.  A file the disk deleted is found by the IDE's guid
+            // (InIde), as it may have been a folder's.  A folder is
             // no member, and one below a POU is planned apart: a folder's file
             // here is of a folder in the file's directory, whatever its name
             // starts with.
@@ -289,10 +338,20 @@ namespace Cts.Cli
             {
                 if (path.EndsWith("/.cds-object.xml", StringComparison.OrdinalIgnoreCase)) return FolderKey(path);
                 var key = Path.ChangeExtension(path, null).Replace('\\', '/');
-                if (File.Exists(ViewFile(path)) && FolderFileAt(path)) return key;
+                if (!File.Exists(ViewFile(path))) return DottedKey(key);
+                if (FolderFileAt(path)) return key;
+                var inFolder = FolderOfMember(path);
+                if (inFolder != null) return inFolder.Value.Folder.Owner + "/" + inFolder.Value.Name.Replace('.', '/');
+                return DottedKey(key);
+            }
+
+            // The IDE path of a member's file beside its owner's, dir/FB/M_Cfc for dir/FB.M_Cfc, when the IDE or the disk has the owner; else *key*.
+            string DottedKey(string key)
+            {
                 var directory = ParentKey(key);
                 var dotted = (directory.Length == 0 ? "" : directory + "/") + Path.GetFileName(key).Replace('.', '/');
-                return _work.IdeByPath.ContainsKey(key) || dotted == key || !_work.IdeByPath.ContainsKey(dotted) && !_work.IdeByPath.ContainsKey(ParentKey(dotted)) ? key : dotted;
+                return _work.IdeByPath.ContainsKey(key) || dotted == key || !_work.IdeByPath.ContainsKey(dotted) && !_work.IdeByPath.ContainsKey(ParentKey(dotted))
+                    && !OwnerStems(key).Any(owner => NativePouFile(owner + ".xml")) ? key : dotted;
             }
         }
     }

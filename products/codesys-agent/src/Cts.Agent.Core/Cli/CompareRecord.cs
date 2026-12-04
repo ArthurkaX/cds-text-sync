@@ -22,6 +22,10 @@ namespace Cts.Cli
         internal string Kind;
         internal string ParentGuid;
         internal string ParentKey;
+        //: A native object's view key, once the import plans to make it: what is below it goes below the object it made.
+        internal string Key;
+        //: The folder below its POU (ParentKey) a native member goes into, "Outer/Inner", "" for right below it; null for none.
+        internal string Folder;
 
         internal IDictionary<string, object> Answer()
         {
