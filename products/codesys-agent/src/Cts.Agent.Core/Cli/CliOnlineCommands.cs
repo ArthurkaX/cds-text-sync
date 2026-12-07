@@ -249,7 +249,7 @@ namespace Cts.Cli
                 TimeoutKey = DenyRules.RunTests,
                 Options = new[]
                 {
-                    CliOption.Text("--app", "application", "NAME", "The test application (default: " + AppTests.DefaultApplication + ")"),
+                    CliOption.Text("--app", "application", "NAME", "The test application: NAME, or DEVICE/NAME as cts project list-devices shows it (default: " + AppTests.DefaultApplication + ")"),
                     CliOption.Int("--wait", "wait", "Seconds to wait for TestResult.Done after the start (default: 30)"),
                     CliOption.Text("--out", "output", "PATH", "Save the run's log here (a file, or a folder for <application>.log)"),
                     CliOption.Switch("--plc", "plc", "Run the tests on the application's PLC when its device is not in simulation"),

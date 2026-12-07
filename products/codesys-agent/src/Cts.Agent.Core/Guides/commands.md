@@ -67,7 +67,7 @@ The agent logs to `%TEMP%\cts-agent.log`. `cts status` is answered by the agent:
 | Apply folder-to-IDE changes | `cts import` |
 | Apply and save the project | `cts import --save` |
 | Compile the active application | `cts build` |
-| Compile another application of the project | `cts build --app NAME` |
+| Compile another application of the project | `cts build --app NAME` (`--app DEVICE/NAME` when two devices have one of that name) |
 | List the branches, or create one and switch to it | `cts branch [NAME]` |
 | Switch to a branch or tag and carry it into the IDE | `cts checkout TARGET` |
 | Switch the sync folder only, the IDE as it is | `cts checkout TARGET --disk-only` |

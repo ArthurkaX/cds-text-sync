@@ -20,7 +20,7 @@ namespace Cts.Cli
             {
                 CliOption.Switch("--install", "install", "For a library project, save and install after a clean check"),
                 CliOption.Switch("--all-objects", "all_objects", "Also check every application object, including unreferenced objects"),
-                CliOption.Text("--app", "application", "NAME", "Make the named application the active one first; download and connect then act on it too"),
+                CliOption.Text("--app", "application", "NAME", "Make the named application (NAME, or DEVICE/NAME as cts project list-devices shows it) the active one first; download and connect then act on it too"),
                 CliOption.Text("--libraries", "libraries", "DIR", @"The CODESYS library root (default: C:\ProgramData\CODESYS), for naming a referenced library installed after the IDE started"),
             },
             Execute = Execute, Build = Build,
@@ -28,7 +28,7 @@ namespace Cts.Cli
 
         static IDictionary<string, object> Execute(CliCall call)
         {
-            var previous = call.Options.Params.ContainsKey("application") ? Activate(call, Convert.ToString(call.Options.Params["application"], CultureInfo.InvariantCulture)) : null;
+            var activated = call.Options.Params.ContainsKey("application") ? Activate(call, Convert.ToString(call.Options.Params["application"], CultureInfo.InvariantCulture)) : null;
             var request = new Dictionary<string, object>();
             foreach (var key in new[] { "install", "all_objects" })
                 if (call.Options.Params.ContainsKey(key)) request[key] = true;
@@ -75,7 +75,11 @@ namespace Cts.Cli
                 }
             }
             if (unknown > 0) Unknowns(call, messages, data, unknown);
-            if (previous != null) data["previous_application"] = previous;
+            if (activated != null)
+            {
+                data["activated"] = activated[0];
+                data["previous_application"] = activated[1];
+            }
             return data;
         }
 
@@ -133,20 +137,30 @@ namespace Cts.Cli
         static readonly System.Text.RegularExpressions.Regex UnknownName =
             new System.Text.RegularExpressions.Regex(@"^\s*(Unknown type: '(?<name>[^']*)'|Identifier '(?<name>[^']*)' not defined)");
 
-        // Makes the application named the active one; the one active before, or null when it already was.
-        static string Activate(CliCall call, string name)
+        // Makes the application named (its name, or its device's path then its
+        // name) the active one: the one it is and the one active before as
+        // device/application, or null when it already was the active one.
+        static string[] Activate(CliCall call, string name)
         {
             var apps = Items(call.Call("project.devices", new Dictionary<string, object>()), "devices").OfType<IDictionary<string, object>>()
-                .SelectMany(device => Items(device, "applications").OfType<IDictionary<string, object>>()
-                    .Select(app => new { Device = Convert.ToString(Value(device, "path") ?? Value(device, "name"), CultureInfo.InvariantCulture), App = app }))
+                .SelectMany(device => Items(device, "applications").OfType<IDictionary<string, object>>().Select(app => new
+                {
+                    Device = Convert.ToString(Value(device, "path") ?? Value(device, "name"), CultureInfo.InvariantCulture),
+                    Name = Convert.ToString(Value(app, "name"), CultureInfo.InvariantCulture),
+                    App = app,
+                }))
+                .Select(item => new { item.App, item.Device, item.Name, Path = ApplicationName.Of(item.Device, item.Name) })
                 .ToList();
-            var named = apps.Where(item => string.Equals(Convert.ToString(Value(item.App, "name"), CultureInfo.InvariantCulture), name, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (named.Count != 1)
-                throw new CliFailure("build", "refused", (named.Count == 0 ? "No application '" + name + "' in the project" : "Two applications are named '" + name + "'")
-                    + "; applications: " + (apps.Count == 0 ? "none" : string.Join(", ", apps.Select(item => item.Device + "/" + Value(item.App, "name")))), "cts project list-devices", 1);
+            var named = apps.Where(item => ApplicationName.Names(name, item.Device, item.Name)).ToList();
+            if (named.Count == 0)
+                throw new CliFailure("build", "refused", "No application '" + name + "' in the project; applications: "
+                    + (apps.Count == 0 ? "none" : string.Join(", ", apps.Select(item => item.Path))), "cts project list-devices", 1);
+            if (named.Count > 1)
+                throw new CliFailure("build", "refused", "Two applications are named '" + name + "': " + string.Join(", ", named.Select(item => item.Path))
+                    + "; name one with its device", "cts build --app " + ProcessArgs.Quote(named[0].Path), 1);
             if (Equals(Value(named[0].App, "active"), true)) return null;
-            var reply = call.Call("app.activate", new Dictionary<string, object> { { "application", Value(named[0].App, "guid") } });
-            return Convert.ToString(Value(reply, "previous"), CultureInfo.InvariantCulture) ?? "";
+            call.Call("app.activate", new Dictionary<string, object> { { "application", Value(named[0].App, "guid") } });
+            return new[] { named[0].Path, apps.Where(item => Equals(Value(item.App, "active"), true)).Select(item => item.Path).FirstOrDefault() ?? "" };
         }
 
         static void PlaceMessages(CliCall call, IDictionary<string, object> result)
@@ -215,7 +229,7 @@ namespace Cts.Cli
             if (data.ContainsKey("installed")) answer.Add("installed", data["installed"]);
             if (data.ContainsKey("library")) answer.Add("library", data["library"]);
             if (data.ContainsKey("previous_application"))
-                answer.Detail(Value(data, "application") + " is the active application now" + (Convert.ToString(data["previous_application"], CultureInfo.InvariantCulture) is var was && was.Length > 0 ? ", instead of " + was : ""));
+                answer.Detail(Value(data, "activated") + " is the active application now" + (Convert.ToString(data["previous_application"], CultureInfo.InvariantCulture) is var was && was.Length > 0 ? ", instead of " + was : ""));
             var pending = Value(data, "not_imported") as IEnumerable<object> ?? new object[0];
             var pendingFiles = pending.Select(x => Convert.ToString(x, CultureInfo.InvariantCulture)).ToList();
             if (pendingFiles.Count > 0)

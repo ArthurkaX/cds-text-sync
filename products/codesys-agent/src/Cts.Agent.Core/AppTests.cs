@@ -211,18 +211,18 @@ namespace Cts.Agent
                 .SelectMany(device => (Value(device, "applications") as IList<object> ?? new List<object>()).OfType<IDictionary<string, object>>()
                     .Select(app => new KeyValuePair<IDictionary<string, object>, IDictionary<string, object>>(device, app)))
                 .ToList();
-            var named = pairs.Where(p => string.Equals(Text(p.Value, "name"), name, StringComparison.OrdinalIgnoreCase)).ToList();
+            var named = pairs.Where(p => ApplicationName.Names(name, Text(p.Key, "path"), Text(p.Value, "name"))).ToList();
             if (named.Count == 0)
                 throw Bad("No application '" + name + "' in the project: add a device in simulation with an application " + name
                     + " whose task runs the tests (cts guide tests). Applications: "
-                    + (pairs.Count == 0 ? "none" : string.Join(", ", pairs.Select(p => Text(p.Key, "path") + "/" + Text(p.Value, "name")))));
+                    + (pairs.Count == 0 ? "none" : string.Join(", ", pairs.Select(p => ApplicationName.Of(Text(p.Key, "path"), Text(p.Value, "name"))))));
             if (named.Count > 1)
-                throw Bad("Two applications are named '" + name + "' (" + string.Join(", ", named.Select(p => Text(p.Key, "path")))
-                    + "): rename one, or name the other with --app.");
+                throw Bad("Two applications are named '" + name + "' (" + string.Join(", ", named.Select(p => ApplicationName.Of(Text(p.Key, "path"), Text(p.Value, "name"))))
+                    + "): name one with its device, as cts test --app " + ProcessArgs.Quote(ApplicationName.Of(Text(named[0].Key, "path"), Text(named[0].Value, "name"))) + ".");
             var found = named[0];
             if (!plc && !Equals(Value(found.Key, "simulation"), true))
                 throw Bad("Device '" + Text(found.Key, "path") + "' of " + name + " is not in simulation, and cts runs tests "
-                    + "in simulation unless told otherwise: switch it with cts build --app " + name + " and cts project simulate on, "
+                    + "in simulation unless told otherwise: switch it with cts build --app " + ProcessArgs.Quote(ApplicationName.Of(Text(found.Key, "path"), Text(found.Value, "name"))) + " and cts project simulate on, "
                     + "or run cts test --plc to download " + name + " to that PLC and run the tests there.");
             return new Found
             {

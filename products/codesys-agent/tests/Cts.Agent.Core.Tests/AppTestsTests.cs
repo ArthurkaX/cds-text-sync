@@ -382,11 +382,17 @@ namespace Cts.Agent.Core.Tests
         }
 
         [Fact]
-        public void Two_applications_of_the_name_are_refused()
+        public void Two_applications_of_the_name_are_refused_and_one_is_named_with_its_device()
         {
             _testName = "Application";
             var e = Assert.Throws<ProtocolException>(() => Run("Application"));
-            Assert.Contains("Two applications", e.Message);
+            Assert.Contains("Two applications are named 'Application' (PLC_Main/Application, Test/Application): name one with its device, as cts test --app PLC_Main/Application.", e.Message);
+
+            _calls.Clear();
+            Counts(1, 0);
+            var answer = Run("test/application");
+            Assert.Equal("Test", answer["device"]);
+            Assert.Contains(_calls, c => c.StartsWith("app.activate") && c.Contains(Test));
         }
 
         [Fact]

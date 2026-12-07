@@ -483,7 +483,7 @@ namespace Cts.Agent.Tests
             var (code, output, _) = Run(host, "build", "--app", "hmi_application");
             Assert.Equal(0, code);
             Assert.Equal(new[] { "project.devices", "app.activate", "app.build" }, calls.Where(method => method != "project.status"));
-            Assert.Contains("HMI_Application is the active application now, instead of Application", output);
+            Assert.Contains("Device/HMI_Application is the active application now, instead of Device/Application", output);
         }
 
         [Fact]
@@ -508,6 +508,42 @@ namespace Cts.Agent.Tests
             Assert.Contains("No application 'Visu' in the project; applications: Device/Application, Device/HMI_Application", error);
             Assert.Contains("Next: cts project list-devices", refusal);
             Assert.DoesNotContain("app.build", calls);
+        }
+
+        // Two devices each with an Application, as a copied device has (issue 81).
+        static Dictionary<string, object> TwoDevices() => new Dictionary<string, object>
+        {
+            { "devices", new object[]
+            {
+                new Dictionary<string, object> { { "path", "Device" }, { "applications", new object[] { new Dictionary<string, object> { { "name", "Application" }, { "guid", "g1" }, { "active", true } } } } },
+                new Dictionary<string, object> { { "path", "Device_1" }, { "applications", new object[] { new Dictionary<string, object> { { "name", "Application" }, { "guid", "g2" }, { "active", false } } } } },
+            } },
+        };
+
+        [Theory]
+        [InlineData("Device_1/Application")]
+        [InlineData("device_1/application")]
+        public void Build_app_takes_the_device_before_the_name_of_an_application_two_devices_have(string asked)
+        {
+            var host = new FakeHost();
+            var activated = new List<object>();
+            host.Agents[1] = Agent(null, null, (method, p) =>
+            {
+                if (method == "project.devices") return TwoDevices();
+                if (method == "app.activate") activated.Add(p["application"]);
+                return new Dictionary<string, object> { { "application", "Application" }, { "compiled", true }, { "messages", new object[0] } };
+            });
+            var (code, output, _) = Run(host, "build", "--app", asked);
+            Assert.Equal(0, code);
+            Assert.Equal(new object[] { "g2" }, activated);
+            Assert.Contains("Device_1/Application is the active application now, instead of Device/Application", output);
+
+            activated.Clear();
+            var (refused, refusal, error) = Run(host, "build", "--app", "Application");
+            Assert.Equal(1, refused);
+            Assert.Contains("Two applications are named 'Application': Device/Application, Device_1/Application; name one with its device", error);
+            Assert.Contains("Next: cts build --app Device/Application", refusal);
+            Assert.Empty(activated);
         }
 
         [Fact]
