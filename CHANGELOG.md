@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+### Version 4.1.7 (2026-12-09)
+
+_What changes against 4.1.6. Run the installer line again. Two fixes: `cts import` with the folders below a POU kept as XML (a ladder one), and `cts build --app` / `cts test --app` in a project where two devices each have an application of one name. The JSON of `cts build --app` names applications with their device now (`previous_application`: `Device/Application`, not `Application`), and gains `activated`._
+
+**Import**
+
+- `cts import` handles the folders below a POU kept as XML (a ladder one, `FB.xml` beside `FB.Service.xml`) and the members kept as XML in a folder below their POU (`FB.Service.M_Cfc.xml`) as it does those of a POU in ST (#80). `cts import --force` makes such a member the IDE deleted again in its folder, the POU and the folder first, where it refused the added file as not named as its object; a property in such a folder comes back with its accessors (`FB.Service.P_Open.Get.xml` goes below its property, which the import makes first), and an empty folder below such a POU too, whether the IDE deleted it alone or with its POU.
+
+- A member's file renamed for another folder below its POU (`FB.M_Cfc.xml` to `FB.Service.M_Cfc.xml`, or out of one, or into an inner folder) moves the IDE's object there, where a replace from the file left it where it was; the import makes the folder it goes into and deletes one the disk deleted once the member is out.
+
+- A folder below a POU that a branch renamed or moved (its file of the same guid, `FB_Valve.Service.xml` now `FB_Valve.Tools.xml`) is renamed or moved in the IDE, where the import made a second folder and left the old one empty; its dry run names no folder made.
+
+- An empty folder below a POU kept as XML whose file the disk deleted goes in the IDE too.
+
+**Several applications**
+
+- `cts build --app` and `cts test --app` take an application with its device before its name (`Device_1/Application`), as their refusals name it, where they took only its name and refused the name they had listed (#81). The name alone still works where only one device has it; a name two devices have is refused with the applications it names and the device form to pick one (`Next: cts build --app Device/Application`). The line `cts build --app` prints on the switch names both applications with their devices (`Device_1/Application is the active application now, instead of Device/Application`).
+
 ### Version 4.1.6 (2026-12-03)
 
 _What changes against 4.1.5. Run the installer line again. Mostly fixes: `cts import` with folders below a POU, the task rules of `cts analyze` and `cts diagram tasks --moves`. CTS0102 and CTS0103 now also look at programs' variables, so `cts analyze` may name a few new findings the first time._
