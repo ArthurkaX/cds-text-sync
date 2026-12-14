@@ -261,9 +261,10 @@ example an application and the library it uses. With more than one IDE open,
 current folder (or the `--sync-folder` given); when none does, it refuses and
 prints the available targets with their sync folders.
 
-A library project has no application to compile. `cts build` checks it, and
-`cts build --install` does what the IDE button "Save project and install into
-library repository" does, so an agent can develop a library end to end.
+`cts build` checks a library project, or compiles its test application when it
+holds one, and `cts build --install` does what the IDE button "Save project and
+install into library repository" does, so an agent can develop a library end to
+end.
 
 The CLI also exposes project-tree operations, PLC interaction, tests and
 diagnostics. Run `cts --help`, `cts <command> --help`, and `cts guide` for the

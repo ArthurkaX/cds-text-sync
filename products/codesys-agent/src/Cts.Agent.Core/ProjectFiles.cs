@@ -13,7 +13,8 @@ namespace Cts.Agent
             return string.IsNullOrEmpty(path) ? "" : Path.GetFileNameWithoutExtension(path);
         }
 
-        // A library project is a `.library` file; it has no application.
+        // A library project is a `.library` file, whether or not it holds a test
+        // application.
         public static bool IsLibrary(string path)
         {
             return !string.IsNullOrEmpty(path) && path.EndsWith(".library", StringComparison.OrdinalIgnoreCase);

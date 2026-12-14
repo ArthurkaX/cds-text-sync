@@ -14,11 +14,11 @@ namespace Cts.Cli
         public static readonly CliCommand Command = new CliCommand
         {
             Name = "build", Summary = "Compile the active application, or check a library project",
-            Description = "Compiles the active application: the objects its tasks call. An object no task calls is not compiled, so a clean build says nothing about it; --all-objects checks it too. A library project is checked; --install saves and installs it after a clean check.",
+            Description = "Compiles the active application: the objects its tasks call. An object no task calls is not compiled, so a clean build says nothing about it; --all-objects checks it too. A .library is checked, or its test application compiled when it holds one; --install checks the library and saves and installs it after a clean check.",
             TimeoutKey = "build",
             Options = new[]
             {
-                CliOption.Switch("--install", "install", "For a library project, save and install after a clean check"),
+                CliOption.Switch("--install", "install", "For a .library, save and install it after a clean check"),
                 CliOption.Switch("--all-objects", "all_objects", "Also check every application object, including unreferenced objects"),
                 CliOption.Text("--app", "application", "NAME", "Make the named application (NAME, or DEVICE/NAME as cts project list-devices shows it) the active one first; download and connect then act on it too"),
                 CliOption.Text("--libraries", "libraries", "DIR", @"The CODESYS library root (default: C:\ProgramData\CODESYS), for naming a referenced library installed after the IDE started"),

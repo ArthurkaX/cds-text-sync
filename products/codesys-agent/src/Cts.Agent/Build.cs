@@ -14,7 +14,8 @@
 // messages are answered as `checked_messages`.  It costs about as much again
 // as the compile, so it is asked for.
 //
-// A library project has no application: its build is the IDE's own command
+// A `.library` without an application (and any `.library` under `install`,
+// even one holding a test application) builds with the IDE's own command
 // "Check all Pool Objects" (batch `project checkall`), which leaves its
 // messages in the same category.  With `install` and no error message it then
 // runs the IDE's "Save Project and Install into Library Repository" (batch
@@ -40,12 +41,13 @@ namespace Cts.Agent
             var handle = Handle(project);
             var path = Convert.ToString(Prop(_projectIface, project, "Path"));
             var application = ActiveApplication();
-            var library = application == Guid.Empty && ProjectFiles.IsLibrary(path);
-            if (application == Guid.Empty && !library)
+            var isLibrary = ProjectFiles.IsLibrary(path);
+            if (install && !isLibrary)
+                throw new ProtocolException(ErrorCodes.BadParams, "install is for a .library file; this is a .project");
+            var checkAll = isLibrary && (install || application == Guid.Empty);
+            if (application == Guid.Empty && !checkAll)
                 throw new ProtocolException(ErrorCodes.BadParams, "No active application found to build.");
-            if (install && !library)
-                throw new ProtocolException(ErrorCodes.BadParams, "install is for a library project; this project has an application.");
-            if (allObjects && library)
+            if (allObjects && checkAll)
                 throw new ProtocolException(ErrorCodes.BadParams, "all_objects is for an application; a library's check already reads every object.");
             if (install) RequirePermission("project.save");
             var storageIface = FindType("_3S.CoDeSys.Core.Messages.IMessageStorage");
@@ -67,7 +69,7 @@ namespace Cts.Agent
             }
             if (category != null) storageIface.GetMethod("ClearMessages").Invoke(storage, new[] { category });
             // The check has no verdict of its own: its messages are the verdict.
-            var compiled = library ? RunBatchCommand("project checkall") : Compile(application);
+            var compiled = checkAll ? RunBatchCommand("project checkall") : Compile(application);
             var elapsed = timer.Elapsed.TotalSeconds;
 
             category = category ?? CompilerCategory(storageIface, storage);
@@ -76,14 +78,14 @@ namespace Cts.Agent
             var messages = ReadMessages(handle, read, storage, category, objects);
             var answer = new Dictionary<string, object>
             {
-                { "application", library ? ProjectFiles.DisplayName(path) : NameOf(ReadMeta(handle, application)) },
+                { "application", checkAll ? ProjectFiles.DisplayName(path) : NameOf(ReadMeta(handle, application)) },
                 { "project_path", path },
                 { "compiled", compiled },
                 { "elapsed_seconds", Math.Round(elapsed, 3) },
                 { "messages", messages.Cast<object>().ToList() },
             };
             if (checkedAll != null) answer["checked_messages"] = checkedAll.Cast<object>().ToList();
-            if (library) answer["kind"] = "library";
+            if (checkAll) answer["kind"] = "library";
             if (install) Install(handle, answer, messages.Select(m => (string)m["severity"]));
             _lastBuild = LastBuild.Record(answer, messages.Select(m => (string)m["severity"]), DateTime.UtcNow);
             return answer;
