@@ -165,7 +165,7 @@ From the code's comments, the places that are threading-sensitive:
 - **One Core, two hosts.** `cts.exe` and the agent share the protocol, the
   deny list and the menu and review models from one assembly, so they cannot
   drift apart within a build. Without CODESYS or Windows Forms references it is
-  tested on `net10.0` (`tests/Cts.Agent.Core.Tests`, xunit) with no IDE; the
+  tested on `net11.0` (`tests/Cts.Agent.Core.Tests`, xunit) with no IDE; the
   commands run there against a fake agent host.
 - **Commands in `cts.exe`.** A command is the same whether a script or the
   quick window runs it. `net48`, so a PC that runs CODESYS needs no extra
