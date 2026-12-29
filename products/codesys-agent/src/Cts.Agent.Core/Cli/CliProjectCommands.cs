@@ -171,6 +171,48 @@ namespace Cts.Cli
             },
             new CliCommand
             {
+                Name = "project",
+                Sub = "add-device",
+                Summary = "Add a device to the project (Add Device)",
+                Description = "Does what the IDE's Add Device does: a new device --name of the installed description --type, "
+                    + "--id and --version (without --version: the highest one installed), at the top of the project or, with "
+                    + "--parent, as the last device below the one it names (a fieldbus master below a PLC, a slave below a "
+                    + "master). The device comes with the objects its description brings: a PLC with Plc Logic and an "
+                    + "Application. A second device of the PLC's type holds a test application that runs in simulation (cts "
+                    + "guide tests). Needs an offline project and does not save it: run cts sync --save to bring the new objects "
+                    + "to disk. `cts project device-types` lists the installed descriptions.\n\n"
+                    + "  cts project add-device --name Test --type 4096 --id \"0000 0004\"\n"
+                    + "  cts project add-device --name Modbus_COM_2 --parent PLC --type 92 --id \"0000 0001\"",
+                Seconds = 300,
+                Options = new[]
+                {
+                    CliOption.Text("--name", "name", "NAME", "Name of the new device"),
+                    CliOption.Int("--type", "type", "Device type number, as device-types lists it"),
+                    CliOption.Text("--id", "id", "ID", "Device id, as device-types lists it"),
+                    CliOption.Text("--version", "version", "VERSION", "Device version (default: the highest installed)"),
+                    CliOption.Text("--parent", "parent", "NAME", "The device to add it below (default: the top of the project)"),
+                },
+                Execute = call =>
+                {
+                    if (!new[] { "name", "type", "id" }.All(call.Options.Params.ContainsKey))
+                        throw new CliFailure("project-add-device", "usage", "--name, --type and --id are required",
+                            "cts project device-types", 2);
+                    return call.Call("project.add_device", new Dictionary<string, object>(call.Options.Params));
+                },
+                Build = data =>
+                {
+                    var description = Value(data, "description") as IDictionary<string, object>;
+                    var answer = new Answer()
+                        .Add("device", Value(data, "device"))
+                        .Add("version", description == null ? null : Value(description, "version"))
+                        .Detail(Value(data, "path") + ": " + Value(data, "name"));
+                    foreach (var application in Items(data, "applications").OfType<IDictionary<string, object>>())
+                        answer.Detail("application " + Value(application, "name"));
+                    return answer.Detail("Next: cts sync --save");
+                },
+            },
+            new CliCommand
+            {
                 Name = "scan",
                 Summary = "List the PLCs the gateway finds on the network",
                 Description = "What the device editor's Scan Network shows: every CODESYS runtime the gateway (default: "

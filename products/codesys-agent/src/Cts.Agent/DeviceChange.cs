@@ -10,6 +10,13 @@
 // parameters, its objects and libraries follow the new description as the
 // menu command makes them.  No version: the highest one installed for the type
 // and id.  Refused while online or denied, like every write.
+//
+// `project.add_device {name, type, id, version?, parent?}`: the IDE's Add
+// Device -- its batch command `device add` (project handle, parent guid,
+// index, type, id, version, name) -- at the top of the project, or as the last
+// child of the device `parent` names.  The new device brings the objects its
+// description holds (a PLC its Plc Logic and Application).  No version: the
+// highest one installed.  Refused while online or denied.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -41,14 +48,7 @@ namespace Cts.Agent
             var handle = ProjectHandle();
             var deviceIface = FindType("_3S.CoDeSys.DeviceObject.IDeviceObject");
             var device = deviceName.Length == 0 ? LoginDevice(handle, deviceIface) : DeviceNamed(deviceName);
-            var target = InstalledDevices().Select(DescriptionEntry)
-                .Where(entry => (int)entry["type"] == type && string.Equals(Convert.ToString(entry["id"]), id, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            if (version.Length > 0) target = target.Where(entry => Convert.ToString(entry["version"]) == version).ToList();
-            if (target.Count == 0)
-                throw new ProtocolException(ErrorCodes.BadParams, "no installed device description has type " + type + ", id '" + id + "'"
-                    + (version.Length > 0 ? ", version " + version : "") + "; cts project device-types lists the installed ones");
-            var chosen = target.OrderBy(entry => VersionKey(Convert.ToString(entry["version"]))).Last();
+            var chosen = InstalledDescription(type, id, version);
             var before = IdentificationEntry(Prop(deviceIface, Prop(_metaObjectIface, ReadMeta(handle, device), "Object"), "DeviceIdentification"));
             RunBatchCommand("device replace", handle.ToString(), type.ToString(), Convert.ToString(chosen["id"]),
                 Convert.ToString(chosen["version"]), Id(device));
@@ -61,6 +61,46 @@ namespace Cts.Agent
                 { "after", after },
                 { "name", chosen["name"] },
             };
+        }
+
+        public Dictionary<string, object> AddDevice(string name, int type, string id, string version, string parentName)
+        {
+            RefuseWhileOnline();
+            RequirePermission("project.add_device");
+            if (name.Trim().Length == 0) throw new ProtocolException(ErrorCodes.BadParams, "parameter 'name' must not be empty");
+            var taken = ((IEnumerable)Devices(name)["devices"]).Cast<Dictionary<string, object>>()
+                .Any(device => string.Equals(Convert.ToString(device["name"]), name, StringComparison.OrdinalIgnoreCase));
+            if (taken) throw new ProtocolException(ErrorCodes.BadParams, "a device named '" + name + "' is there already");
+            var handle = ProjectHandle();
+            var parent = parentName.Length == 0 ? Guid.Empty : DeviceNamed(parentName);
+            var chosen = InstalledDescription(type, id, version);
+            RunBatchCommand("device add", handle.ToString(), parent.ToString(), "-1", type.ToString(),
+                Convert.ToString(chosen["id"]), Convert.ToString(chosen["version"]), name);
+            var made = ((IEnumerable)Devices(name)["devices"]).Cast<Dictionary<string, object>>()
+                .FirstOrDefault(device => string.Equals(Convert.ToString(device["name"]), name, StringComparison.OrdinalIgnoreCase));
+            if (made == null) throw new ProtocolException(ErrorCodes.Internal, "device add ran, but the project has no device named '" + name + "'");
+            return new Dictionary<string, object>
+            {
+                { "device", made["name"] },
+                { "guid", made["guid"] },
+                { "path", made["path"] },
+                { "description", made["description"] },
+                { "applications", made["applications"] },
+                { "name", chosen["name"] },
+            };
+        }
+
+        // The installed description of `type` and `id`; no `version`: the highest one.
+        Dictionary<string, object> InstalledDescription(int type, string id, string version)
+        {
+            var target = InstalledDevices().Select(DescriptionEntry)
+                .Where(entry => (int)entry["type"] == type && string.Equals(Convert.ToString(entry["id"]), id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (version.Length > 0) target = target.Where(entry => Convert.ToString(entry["version"]) == version).ToList();
+            if (target.Count == 0)
+                throw new ProtocolException(ErrorCodes.BadParams, "no installed device description has type " + type + ", id '" + id + "'"
+                    + (version.Length > 0 ? ", version " + version : "") + "; cts project device-types lists the installed ones");
+            return target.OrderBy(entry => VersionKey(Convert.ToString(entry["version"]))).Last();
         }
 
         // Every installed description; the repository answers its own collection type.

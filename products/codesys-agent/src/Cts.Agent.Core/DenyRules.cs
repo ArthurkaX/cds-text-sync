@@ -38,7 +38,7 @@ namespace Cts.Agent
             Project("build", "Build the application"),
             Project("set_sync_folder", "Set the project's sync folder"),
             Project("set_simulation_mode", "Switch simulation on or off"),
-            Project("change_device", "Change a device's type or version"),
+            Project("change_device", "Add a device, change a device's type or version"),
             Project("project_open", "Open a project"),
             Project("project_close", "Close the project"),
             Plc(Connect, "Log in to the PLC"),
@@ -130,7 +130,8 @@ namespace Cts.Agent
                 case "project.save": return "save_project";
                 case "project.syncfolder": return "set_sync_folder";
                 case "project.simulation": return "set_simulation_mode";
-                case "project.change_device": return "change_device";
+                case "project.change_device":
+                case "project.add_device": return "change_device";
                 case "project.open": return "project_open";
                 case "project.close": return "project_close";
                 case "trace.set":

@@ -127,6 +127,8 @@ namespace Cts.Agent.Tests
             Assert.Equal("set_sync_folder", DenyRules.KeyFor("project.syncfolder"));
             Assert.Equal("sync_import_text", DenyRules.KeyFor("project.source"));
             Assert.Equal("set_simulation_mode", DenyRules.KeyFor("project.simulation"));
+            Assert.Equal("change_device", DenyRules.KeyFor("project.change_device"));
+            Assert.Equal("change_device", DenyRules.KeyFor("project.add_device"));
             Assert.Equal("project_open", DenyRules.KeyFor("project.open"));
             Assert.Equal("project_close", DenyRules.KeyFor("project.close"));
             Assert.Equal("sync_import_text", DenyRules.KeyFor("objects.settext"));

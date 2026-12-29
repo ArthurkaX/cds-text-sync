@@ -55,6 +55,36 @@ namespace Cts.Agent.Tests
         }
 
         [Fact]
+        public void Project_add_device_passes_the_description_and_the_parent_and_names_what_it_made()
+        {
+            var host = new FakeHost();
+            host.Agents[1] = Agent(null, null, (name, parameters) =>
+            {
+                Assert.Equal("project.add_device", name);
+                Assert.Equal("Modbus_COM_2", parameters["name"]);
+                Assert.Equal(92, Convert.ToInt32(parameters["type"]));
+                Assert.Equal("0000 0001", parameters["id"]);
+                Assert.Equal("PLC", parameters["parent"]);
+                Assert.False(parameters.ContainsKey("version"));
+                return new Dictionary<string, object>
+                {
+                    { "device", "Modbus_COM_2" }, { "path", "PLC/Modbus_COM_2" }, { "name", "Modbus COM" },
+                    { "description", new Dictionary<string, object> { { "type", 92 }, { "id", "0000 0001" }, { "version", "4.6.0.0" } } },
+                    { "applications", new List<object>() },
+                };
+            });
+            Assert.Equal("ok project-add-device device=Modbus_COM_2 version=4.6.0.0\nPLC/Modbus_COM_2: Modbus COM\nNext: cts sync --save\nide-1 · no project\n",
+                Run(host, "project", "add-device", "--name", "Modbus_COM_2", "--parent", "PLC", "--type", "92", "--id", "0000 0001").output);
+
+            var usageHost = new FakeHost();
+            usageHost.Agents[1] = Agent(null, null, method => throw new InvalidOperationException("agent call not expected"));
+            var (code, output, error) = Run(usageHost, "project", "add-device", "--type", "92", "--id", "0000 0001");
+            Assert.Equal(2, code);
+            Assert.StartsWith("error project-add-device cause=usage", output);
+            Assert.Contains("--name, --type and --id are required", output + error);
+        }
+
+        [Fact]
         public void Project_open_asks_the_agent_to_open_the_file()
         {
             var file = Path.Combine(Path.GetTempPath(), "Plant.project");
