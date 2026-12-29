@@ -188,9 +188,9 @@ namespace Cts.Agent.Tests
             Assert.Equal("PROGRAM P\r\nEND_PROGRAM\r\n", File.ReadAllText(Path.Combine(clone, "a.st")));
             Assert.True(GitFolder.ConvertsLineEndings(clone));
             File.WriteAllText(Path.Combine(clone, "c.st"), "PROGRAM R\r\nx := 1;\r\nEND_PROGRAM\r\n");
-            // An export wrote this one again, with LF: git calls it changed by the CRLF size it recorded.
+            // An export wrote this one again, with LF: whether git calls it changed (by the CRLF size it
+            // recorded) depends on its version; either way it is restored like a.st.
             File.WriteAllText(Path.Combine(clone, "d.st"), "PROGRAM S\nEND_PROGRAM\n");
-            Assert.Contains("d.st", GitRepository.Run(clone, "status --porcelain"));
             var result = GitFolder.Prepare(clone, "id");
             Assert.Equal(2, result["lf_restored"]);
             Assert.Contains("* -text", (IList<string>)((IDictionary<string, object>)result["added"])[".gitattributes"]);
